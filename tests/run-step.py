@@ -103,7 +103,7 @@ esac
     assert "driver=e1000e" in result.stdout and "negotiated speed=1000 Mb/s" in result.stdout
     assert "Supported link modes: 100baseT/Full" in result.stdout and "1000baseT/Full" in result.stdout
 
-    # The CPU steps warm up at half load and go to full load only past the package temperature gate.
+    # The CPU steps sample the package temperatures under load and end the load at the stop line.
     workload = fake_bin / "stress-ng"
     stub(fake_bin / "lscpu", 'if [[ "$*" == "--online --parse=SOCKET" ]]; then printf "# Socket\\n0\\n1\\n0\\n"; fi')
     # Speed up the periodic sampler, keeping the first sample inside the workload.
@@ -114,19 +114,16 @@ import os
 import sys
 from time import sleep
 room = Path(os.environ["Z8_FIXTURE"])
-stage = "warm-up" if "--cpu-load" in sys.argv else "full"
 with (room / "stress.log").open("a") as log:
-    print(stage, *sys.argv[1:], file=log)
-if os.environ.get("Z8_HOLD") == stage:
+    print("full", *sys.argv[1:], file=log)
+if "Z8_HOLD" in os.environ:
     (room / "under-load").touch()
     sleep(30)
-if stage == "warm-up" and "Z8_HEAT" in os.environ:
-    # Hot only while the load runs; the reading is back to normal when the workers stop.
-    sensor = room / "hwmon/hwmon0/temp1_input"
-    sensor.write_text(os.environ["Z8_HEAT"] + "000\\n")
-    sleep(3)
-    sensor.write_text("64000\\n")
-elif stage == "warm-up":
+if "Z8_HEAT" in os.environ:
+    # The second package heats up while the load runs.
+    (room / "hwmon/hwmon1/temp1_input").write_text(os.environ["Z8_HEAT"] + "000\\n")
+    sleep(float(os.environ["Z8_HEAT_SECONDS"]))
+else:
     sleep(0.4)
 """)
     workload.chmod(0o755)
@@ -158,18 +155,21 @@ elif stage == "warm-up":
     result = run("t1-power-limit", "205", target=fixture)
     assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
 
-    def packages(*temperatures):
+    def packages(*temperatures, high="87000"):
         for index, temperature in enumerate(temperatures):
             sensor = root / f"hwmon/hwmon{index}"
             sensor.mkdir(parents=True, exist_ok=True)
             (sensor / "temp1_label").write_text(f"Package id {index}\n")
             (sensor / "temp1_input").write_text(f"{temperature}000\n")
             (sensor / "temp1_crit").write_text("93000\n")
+            (sensor / "temp1_max").unlink(missing_ok=True)
+            if high:
+                (sensor / "temp1_max").write_text(high + "\n")
             (sensor / "temp2_label").write_text("Core 0\n")
             (sensor / "temp2_input").write_text("99000\n")
 
-    def cpu_step(*temperatures, **extra):
-        packages(*temperatures)
+    def cpu_step(*temperatures, high="87000", **extra):
+        packages(*temperatures, high=high)
         stress_log.unlink(missing_ok=True)
         env.update(extra)
         try:
@@ -177,44 +177,57 @@ elif stage == "warm-up":
         finally:
             for name in extra:
                 del env[name]
-        return result, [line.split()[0] for line in stress_log.read_text().splitlines()]
+        return result, [line.split()[0] for line in stress_log.read_text().splitlines()] if stress_log.exists() else []
 
     result, stages = cpu_step(64, 60)
-    assert result.returncode == 0 and stages == ["warm-up", "full"], result.stdout + result.stderr
+    assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
+    assert "--cpu-load" not in stress_log.read_text()
+    assert "Package id 0: peak 64 °C, stop line 87 °C\nPackage id 1: peak 60 °C, stop line 87 °C" in result.stdout
+    assert "\nCore 0: " not in result.stdout and "Stopped the load" not in result.stdout, result.stdout
     limits[1].write_text("240000000\n")
     result, stages = cpu_step(64, 60, Z8_POWER_CHECK="off")
-    assert result.returncode == 0 and stages == ["warm-up", "full"], result.stdout + result.stderr
+    assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
     limits[1].write_text("205000000\n")
-    assert "--cpu-load 50" in stress_log.read_text().splitlines()[0]
-    assert "Package id 0: peak 64 °C, limit 93 °C" in result.stdout and "\nCore 0: " not in result.stdout, result.stdout
-    for temperatures, problem in (((79, 76), "within 15 °C of its limit"), ((72, 60), "differ by 12 °C")):
-        result, stages = cpu_step(*temperatures)
-        assert result.returncode == 1 and stages == ["warm-up"], result.stdout + result.stderr
-        assert "Full load skipped: " in result.stdout and problem in result.stdout, result.stdout
-        assert "RAS --error-count" in result.stdout.split("\n[RAS after stress]\n")[1], result.stdout
-    result, stages = cpu_step(64, 60, Z8_HEAT="85")
-    assert result.returncode == 1 and stages == ["warm-up"], result.stdout + result.stderr
-    assert "Package id 0: peak 85 °C" in result.stdout, result.stdout
-    result, stages = cpu_step(72, 60, Z8_THERMAL_GATE="off")
-    assert result.returncode == 0 and stages == ["warm-up", "full"], result.stdout + result.stderr
-    assert "Thermal gate overridden" in result.stdout
-    for sensor in (root / "hwmon").glob("hwmon*/temp1_label"):
-        sensor.unlink()
-    result, stages = cpu_step(63, Z8_THERMAL_GATE="off")
-    assert result.returncode == 1 and stages == ["warm-up"] and "no warm-up sample for Package id 1" in result.stdout
-    (root / "hwmon/hwmon0/temp1_label").unlink()
-    result, stages = cpu_step()
-    assert result.returncode == 1 and stages == ["warm-up"] and "no warm-up sample for Package id 0" in result.stdout
+
+    # A package at its stop line ends a load that would have gone on, and the evidence is still collected.
+    started = time.monotonic()
+    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="15")
+    assert result.returncode == 1 and stages == ["full"] and time.monotonic() - started < 10, result.stdout
+    assert "Stopped the load: Package id 1 reached 88 °C, stop line 87 °C" in result.stdout, result.stdout
+    assert "Package id 1: peak 88 °C, stop line 87 °C" in result.stdout
+    assert "RAS --error-count" in result.stdout.split("\n[RAS after stress]\n")[1], result.stdout
+    # One degree below the line the load runs to its end.
+    result, stages = cpu_step(64, 60, Z8_HEAT="86", Z8_HEAT_SECONDS="1")
+    assert result.returncode == 0 and "Package id 1: peak 86 °C" in result.stdout, result.stdout
+    # Without a high threshold the line is 6 °C below the critical temperature.
+    result, stages = cpu_step(64, 60, high="", Z8_HEAT="87", Z8_HEAT_SECONDS="15")
+    assert result.returncode == 1 and "Package id 1 reached 87 °C, stop line 87 °C" in result.stdout, result.stdout
+    # The override runs the same load without the watchdog.
+    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="1", Z8_THERMAL_GATE="off")
+    assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
+    assert "Stopped the load" not in result.stdout and "Peak package temperature" not in result.stdout
+
+    # No load starts while a package has no reading, unless the watchdog is switched off.
+    packages(64, 60)
+    (root / "hwmon/hwmon1/temp1_label").unlink()
+    stress_log.unlink(missing_ok=True)
+    result = run("t1-cpu", target=fixture)
+    assert result.returncode == 1 and not stress_log.exists(), result.stdout + result.stderr
+    assert "no temperature reading for Package id 1" in result.stdout and "Package id 0." not in result.stdout
+    env["Z8_THERMAL_GATE"] = "off"
+    result = run("t1-cpu", target=fixture)
+    del env["Z8_THERMAL_GATE"]
+    assert result.returncode == 0 and stress_log.exists(), result.stdout + result.stderr
 
     # Ctrl+C from a terminal signals every process in the foreground group.
-    def interrupt(stage):
+    def interrupt():
         packages(64, 60)
         stress_log.unlink(missing_ok=True)
         (root / "under-load").unlink(missing_ok=True)
-        step_logs = logs / stage
+        step_logs = logs / "interrupt"
         with (root / "terminal.log").open("w+") as terminal:
             process = subprocess.Popen(
-                ["bash", str(fixture), "t1-cpu"], env={**env, "Z8_HOLD": stage, "Z8_LOG_DIR": str(step_logs)},
+                ["bash", str(fixture), "t1-cpu"], env={**env, "Z8_HOLD": "1", "Z8_LOG_DIR": str(step_logs)},
                 stdout=terminal, stderr=subprocess.STDOUT, start_new_session=True,
             )
             try:
@@ -240,9 +253,7 @@ elif stage == "warm-up":
             assert "Finished t1-cpu: exit 130, logger exit 0" in transcript, transcript
         return [line.split()[0] for line in stress_log.read_text().splitlines()]
 
-    # An interrupted warm-up must not continue into full load.
-    assert interrupt("warm-up") == ["warm-up"]
-    assert interrupt("full") == ["warm-up", "full"]
+    assert interrupt() == ["full"]
 
-print("Step runner tests passed: GPU arguments, SMART errors, Ethernet-only setup, the CPU power limit, the thermal gate "
-      "and Ctrl+C with post-stress RAS.")
+print("Step runner tests passed: GPU arguments, SMART errors, Ethernet-only setup, the CPU power limit, "
+      "the thermal watchdog and Ctrl+C with post-stress RAS.")

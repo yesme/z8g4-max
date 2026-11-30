@@ -8,8 +8,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t1-network                   Check Ethernet or transitional Wi-Fi, DNS and APT
   t1-cpu-prepare               Install microcode and CPU diagnostics before reboot
   t1-power-limit [WATTS]       Hold both CPU packages at 190 W or the given level, without bursts; repeat after every boot
-  t1-cpu                       Warm up at half load, then run the 30-minute general CPU stress test
-  t1-avx                       Run the VNNI preflight, the same warm-up and the 30-minute stress test
+  t1-cpu                       Run the 30-minute general CPU stress test
+  t1-avx                       Run the VNNI preflight and the 30-minute AVX-512 stress test
   t1-avx-temperature           Stream per-core AVX temperature, frequency and power
   t2-memory                    Show memory, NUMA topology and ECC counters
   t2-temperature               Stream CPU temperature and throttle counts (Ctrl+C to stop)
@@ -36,7 +36,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
 Default logs: ~/z8-burnin/steps. Override the directory with Z8_LOG_DIR.
-Z8_THERMAL_GATE=off overrides temperature thresholds only after both packages have valid readings.
+The stress steps end their load when a CPU package reaches its stop line (87 °C here). Z8_THERMAL_GATE=off disables that.
 Z8_POWER_CHECK=off lets a stress step start although the CPU packages may burst above the cooler rating.
 EOF
 }
@@ -58,91 +58,90 @@ ras() {
     return "$status"
 }
 
-# One "label<TAB>temperature<TAB>limit" line per CPU package, in whole degrees Celsius.
+# One "label<TAB>temperature<TAB>stop line" row per CPU package, in whole degrees Celsius. The stop line
+# is the sensor's high threshold, 87 °C on this machine, or 6 °C below the critical temperature.
 package_temperatures() {
-    local label sensor input crit
+    local label sensor input crit high
     for label in /sys/class/hwmon/hwmon*/temp*_label; do
         [[ -r "$label" && $(<"$label") == Package\ id\ * ]] || continue
         sensor=${label%_label}
         read -r input < "${sensor}_input" || continue
         read -r crit < "${sensor}_crit" || continue
         [[ $input =~ ^[0-9]+$ && $crit =~ ^[1-9][0-9]*$ ]] || continue
-        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$((crit / 1000))"
+        high=''
+        if [[ -r "${sensor}_max" ]]; then read -r high < "${sensor}_max" || high=''; fi
+        [[ $high =~ ^[1-9][0-9]*$ ]] && (( high < crit )) || high=$((crit - 6000))
+        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$((high / 1000))"
     done
 }
 
-# Refuse full load when half load already shows a cooling fault. A badly seated cooler took one
-# package of this machine to its limit within a minute of full load, and the 30-minute run hung the host.
-thermal_gate() {
-    local samples=$1 label peak limit hottest='' coolest='' problem=''
-    local -A observed=()
-    local -a packages
-    # coretemp numbers its labels 0, 1, ... like lscpu's logical socket index; physical IDs come from the APIC ID.
-    mapfile -t packages < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
-    if (( ${#packages[@]} != 2 )); then
-        echo 'Full load skipped: expected two online CPU packages.' >&2
-        return 1
-    fi
-    printf '\n[Peak package temperature during half-load warm-up]\n'
-    while IFS=$'\t' read -r label peak limit; do
-        printf '%s: peak %s °C, limit %s °C\n' "$label" "$peak" "$limit"
-        observed["$label"]=1
-        if (( peak > limit - 15 )); then problem='a package came within 15 °C of its limit at half load'; fi
-        if [[ -z "$hottest" ]] || (( peak > hottest )); then hottest=$peak; fi
-        if [[ -z "$coolest" ]] || (( peak < coolest )); then coolest=$peak; fi
-    done < <(awk -F'\t' '{ if (!($1 in peak) || $2 > peak[$1]) peak[$1] = $2; limit[$1] = $3 }
-        END { for (label in peak) print label FS peak[label] FS limit[label] }' "$samples" | sort)
-    local missing=0
-    for label in "${packages[@]}"; do
-        if [[ ! ${observed["Package id $label"]+set} ]]; then
-            echo "Full load skipped: no warm-up sample for Package id $label." >&2
+# This machine freezes when a package reaches its critical temperature; it does not throttle. Sample the
+# packages every two seconds under load and end the load of shell $2 at the stop line. $1 collects the
+# samples, and "$1.stop" the reason.
+thermal_watchdog() {
+    local samples=$1 parent=$2 label temperature stop pid
+    set +x
+    while sleep 2; do
+        while IFS=$'\t' read -r label temperature stop; do
+            printf '%s\t%s\t%s\n' "$label" "$temperature" "$stop" >> "$samples"
+            (( temperature >= stop )) || continue
+            printf '%s reached %s °C, stop line %s °C' "$label" "$temperature" "$stop" > "$samples.stop"
+            for pid in $(pgrep -P "$parent"); do
+                if [[ $pid != "$BASHPID" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+            done
+            return
+        done < <(package_temperatures)
+    done
+}
+
+# Every online package needs a reading before the load starts, or the watchdog could not protect it.
+thermal_readings() {
+    local package missing=0 readings
+    readings=$(package_temperatures)
+    while read -r package; do
+        if ! grep -q "^Package id $package"$'\t' <<< "$readings"; then
+            echo "Stress skipped: no temperature reading for Package id $package." >&2
             missing=1
         fi
-    done
-    (( !missing )) || return 1
-    if (( hottest - coolest > 10 )); then
-        problem="the packages differ by $((hottest - coolest)) °C"
-    fi
-    [[ -n "$problem" ]] || return 0
-    if [[ ${Z8_THERMAL_GATE:-on} == off ]]; then
-        printf 'Thermal gate overridden: %s.\n' "$problem"
-        return 0
-    fi
-    printf 'Full load skipped: %s.\n' "$problem" >&2
-    printf 'Check the cooler, its fan and the thermal paste. Z8_THERMAL_GATE=off overrides.\n' >&2
-    return 1
-}
-
-cpu_warmup() {
-    local cpu_count samples sampler status=0
-    cpu_count=$(nproc)
-    samples=$(mktemp)
-    # Sample under load: the die cools within a second once the workers stop.
-    (set +x; while sleep 2; do package_temperatures; done) >> "$samples" 2>/dev/null &
-    sampler=$!
-    printf '\n[Half-load warm-up]\n'
-    stress-ng --cpu "$cpu_count" --cpu-load 50 --cpu-method matrixprod --timeout 5m || status=$?
-    kill "$sampler" 2>/dev/null || true
-    wait "$sampler" 2>/dev/null || true
-    if (( status == 0 )); then thermal_gate "$samples" || status=$?; fi
-    rm -f -- "$samples"
-    return "$status"
+    done < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
+    (( !missing )) || echo 'Load the sensor driver with: sudo modprobe coretemp. Z8_THERMAL_GATE=off runs without the automatic stop.' >&2
+    return "$missing"
 }
 
 stress_with_ras() {
-    local result=0 interrupted=0 warmup=0
-    if [[ $1 == --cpu-warmup ]]; then warmup=1; shift; fi
+    # The watchdog ends the children of this shell; inside a background job BASHPID would be its own.
+    local result=0 interrupted=0 samples='' watchdog='' shell=$BASHPID
     # At the firmware default a package draws about 240 W for most of a minute after idle. The coolers
     # are rated for 205 W, and this machine freezes when a package reaches its thermal limit.
     if [[ ${Z8_POWER_CHECK:-on} != off ]]; then bash host/cpu-power-limit.sh check; fi
+    if [[ ${Z8_THERMAL_GATE:-on} != off ]]; then
+        thermal_readings
+        samples=$(mktemp)
+    fi
     sudo systemctl enable --now rasdaemon
     printf '\n[RAS before stress]\n'
     ras
     # Keep collecting evidence when the terminal interrupts the load.
     trap 'interrupted=1' INT
-    if (( warmup )); then cpu_warmup || result=$?; fi
-    if (( result == 0 && !interrupted )); then "$@" || result=$?; fi
+    if [[ -n "$samples" ]]; then
+        thermal_watchdog "$samples" "$shell" &
+        watchdog=$!
+    fi
+    "$@" || result=$?
     trap - INT
+    if [[ -n "$watchdog" ]]; then
+        kill "$watchdog" 2>/dev/null || true
+        wait "$watchdog" 2>/dev/null || true
+        printf '\n[Peak package temperature under load]\n'
+        awk -F'\t' '{ if (!($1 in peak) || $2 > peak[$1]) peak[$1] = $2; stop[$1] = $3 }
+            END { for (label in peak) printf "%s: peak %s °C, stop line %s °C\n", label, peak[label], stop[label] }' \
+            "$samples" | sort
+        if [[ -s "$samples.stop" ]]; then
+            printf 'Stopped the load: %s. Check the fan setting, the power limit and the coolers.\n' "$(<"$samples.stop")" >&2
+            result=1
+        fi
+        rm -f -- "$samples" "$samples.stop"
+    fi
     if (( interrupted )); then result=130; fi
     printf '\n[RAS after stress]\n'
     if ! ras && (( result == 0 )); then result=1; fi
@@ -227,7 +226,7 @@ run_step() {
             awk '/^microcode/ {print $3}' /proc/cpuinfo | sort -u
             numactl --hardware
             cpu_count=$(nproc)
-            stress_with_ras --cpu-warmup \
+            stress_with_ras \
                 stress-ng --cpu "$cpu_count" --cpu-method matrixprod --verify --timeout 30m --metrics-brief
             ;;
         t1-avx)
@@ -236,7 +235,7 @@ run_step() {
             lscpu -e=CPU,CORE,SOCKET,NODE,ONLINE
             stress-ng --vnni 1 --vnni-intrinsic --vnni-method vpdpbusd512 --verify -t 5s --metrics-brief
             cpu_count=$(nproc)
-            stress_with_ras --cpu-warmup stress-ng --vnni "$cpu_count" --vnni-intrinsic \
+            stress_with_ras stress-ng --vnni "$cpu_count" --vnni-intrinsic \
                 --vnni-method vpdpbusd512 --verify --timeout 30m --metrics-brief
             ;;
         t2-memory)
