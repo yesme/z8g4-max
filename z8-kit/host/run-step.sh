@@ -7,6 +7,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
 
   t1-network                   Check Ethernet or transitional Wi-Fi, DNS and APT
   t1-cpu-prepare               Install microcode and CPU diagnostics before reboot
+  t1-power-limit [WATTS]       Hold both CPU packages at 195 W or the given level, without bursts; repeat after every boot
   t1-cpu                       Warm up at half load, then run the 30-minute general CPU stress test
   t1-avx                       Run the VNNI preflight, the same warm-up and the 30-minute stress test
   t1-avx-temperature           Stream per-core AVX temperature, frequency and power
@@ -36,6 +37,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
 
 Default logs: ~/z8-burnin/steps. Override the directory with Z8_LOG_DIR.
 Z8_THERMAL_GATE=off overrides temperature thresholds only after both packages have valid readings.
+Z8_POWER_CHECK=off lets a stress step start although the CPU packages may burst above the cooler rating.
 EOF
 }
 
@@ -130,6 +132,9 @@ cpu_warmup() {
 stress_with_ras() {
     local result=0 interrupted=0 warmup=0
     if [[ $1 == --cpu-warmup ]]; then warmup=1; shift; fi
+    # At the firmware default a package draws about 240 W for most of a minute after idle. The coolers
+    # are rated for 205 W, and this machine freezes when a package reaches its thermal limit.
+    if [[ ${Z8_POWER_CHECK:-on} != off ]]; then bash host/cpu-power-limit.sh check; fi
     sudo systemctl enable --now rasdaemon
     printf '\n[RAS before stress]\n'
     ras
@@ -212,6 +217,10 @@ run_step() {
         t1-cpu-prepare)
             sudo apt-get update
             sudo apt-get install intel-microcode linux-firmware-intel-wireless ethtool stress-ng rasdaemon lm-sensors numactl
+            ;;
+        t1-power-limit)
+            (( $# <= 1 )) || fail 'Pass at most the limit in watts.'
+            sudo bash host/cpu-power-limit.sh "$@"
             ;;
         t1-cpu)
             lscpu
@@ -452,7 +461,7 @@ run_step() {
 step="${1:---help}"
 case "$step" in
     --help|-h) usage; exit 0 ;;
-    t1-network|t1-cpu-prepare|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|t3-pmem|\
+    t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|t3-pmem|\
     t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;

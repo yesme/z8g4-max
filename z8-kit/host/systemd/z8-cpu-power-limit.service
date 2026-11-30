@@ -1,0 +1,15 @@
+[Unit]
+Description=Hold the CPU packages at one power level without bursts
+ConditionPathExists=/usr/local/libexec/z8-cpu-power-limit
+Before=docker.service z8-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Optional: Z8_CPU_POWER_WATTS=…, 100 to 205. The script defaults to 195.
+EnvironmentFile=-/etc/z8-cpu-power.env
+ExecStartPre=-/usr/sbin/modprobe intel_rapl_msr
+ExecStart=/usr/local/libexec/z8-cpu-power-limit
+
+[Install]
+WantedBy=multi-user.target

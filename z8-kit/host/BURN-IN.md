@@ -52,7 +52,33 @@ bash host/run-step.sh t1-cpu-prepare
 
 **先装 R580 再压测。** 临时系统默认用开源的 nouveau 驱动 P1000。本机实测它在关闭图形界面的瞬间让整机锁死，键盘灯都不再响应。装完临时系统后就按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 装 `nvidia-driver-580`，重启后 `lsmod | grep -E 'nvidia|nouveau'` 应只有 `nvidia` 一组；T5 只需复核。
 
-**先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个先跑半载、再跑满载。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
+**先抬风扇、压功耗，再加任何全核负载。** 2026-11-30 在本机实测，两个散热器都重涂过硅脂之后：
+
+- **固件默认让 CPU 超过散热器的额定功耗。** 每路长时上限 205 W，但按 32 秒窗口取平均，短时上限 266.5 W。从空闲起步的全核负载实际约 240 W，估算要近一分钟才落回 205 W。散热器按 205 W 配。
+- **CPU1 在 CPU0 的下风处。** 同样的功耗下它高约 10 °C。风扇全速、约 240 W 时 CPU0 是 83 °C，CPU1 是 93 °C。
+- **到温度上限会直接死机，不是降频。**
+- **默认的风扇策略跟不上。** 约 200 W 时 CPU0 是 79 °C，CPU1 是 92 °C。
+- **`--cpu-load 50` 不是半功耗。** 所有核都醒着，睿频把空出的预算用掉，实测每路 192–202 W。
+
+所以先做两处设置。F10 里把 `Advanced → Built-In Device Options → Increase Idle Fan Speed (%)` 设为 100。进系统后从 `z8-kit` 根运行下面的命令，把两路的长时和短时上限都设为 195 W，两项相等就不再有突发。
+
+```bash
+bash host/run-step.sh t1-power-limit
+```
+
+这个设置重启后失效，所以再装一个开机单元。换档位时在 `/etc/z8-cpu-power.env` 写一行 `Z8_CPU_POWER_WATTS=…`（100 到 205）再重启这个服务。
+
+```bash
+sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
+sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now z8-cpu-power-limit.service
+bash host/cpu-power-limit.sh show
+```
+
+`t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。195 W 下的长时间稳定性、风扇最低转速能降到多少，都还待实测。正式系统在 I1 首启后装同一个单元。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
+
+**先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个先跑 50% 占空、再跑满载；前者在本机也接近满功耗。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
 
 ```bash
 watch -n 2 "sensors | grep Package"
@@ -60,7 +86,7 @@ stress-ng --cpu "$(nproc)" --cpu-load 50 --cpu-method matrixprod --timeout 60s
 stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 ```
 
-任何一路到 87 °C 就按 Ctrl+C。一分钟内顶到上限，或者两路相差超过 10 °C，都先停下来处理散热：查该路散热器的风扇和风扇线，再拆下散热器看硅脂是否涂匀、保护膜是否撕掉，按标签顺序重新拧紧四颗螺丝。本机首次满载时 CPU0 在一分钟内到 93 °C、CPU1 为 75 °C，原因是 CPU0 的硅脂没涂好；此前的 30 分钟压测也因此在几分钟内卡死。60 秒正常后把时间加到 5 分钟、15 分钟，再跑下面的完整一轮。
+任何一路到 87 °C 就按 Ctrl+C。一分钟内顶到上限，或者两路相差超过 10 °C，都先停下来处理散热：查该路散热器的风扇和风扇线，再拆下散热器看硅脂是否涂匀、保护膜是否撕掉，按标签顺序重新拧紧四颗螺丝。本机首次满载时一路在一分钟内到 93 °C、另一路 75 °C，此前的 30 分钟压测也在几分钟内卡死。当时归因于硅脂，两个散热器重涂后问题仍在，实际原因是上面的功耗突发和风扇策略。CPU1 比 CPU0 高约 10 °C 属于正常。60 秒正常后把时间加到 5 分钟、15 分钟，再跑下面的完整一轮。
 
 重启进 SanDisk 临时系统后运行下列检查。
 
@@ -68,7 +94,7 @@ stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 bash host/run-step.sh t1-cpu
 ```
 
-这一步记录双路 CPU、微码和 DDR4 NUMA 节点，先跑 5 分钟全核 50% 的半载，再跑 30 分钟 `matrixprod`，比较前后的 RAS。半载期间脚本每 2 秒读一次两路的 Package 温度并取各自的峰值；停载后芯片一秒内就降温，所以在负载中采样。任何一路的峰值离 crit 不到 15 °C，两路峰值相差超过 10 °C，或任一实际物理 socket 缺少半载期间有效的 Package 温度和 crit 读数，就不进满载，步骤记为失败并照常留下 RAS 记录。满载阶段脚本不再检查，头几分钟仍要看着温度。两个阈值是按热阻估的，第一次正常跑完后拿日志里的半载读数校对；缺读数时日志会点名缺少的 Package；先用 `lscpu --online --parse=SOCKET` 和 `sensors` 核对两路。只有读数齐全、确认散热无误而被温度阈值拦下时，用 `Z8_THERMAL_GATE=off bash host/run-step.sh t1-cpu` 放行。
+这一步记录双路 CPU、微码和 DDR4 NUMA 节点，先跑 5 分钟全核 50% 占空的预热，再跑 30 分钟 `matrixprod`，比较前后的 RAS。预热在本机接近满功耗，CPU1 又在下风处，下面的两个阈值容易误拦：先手动满载 15 分钟确认温度稳住，再用 `Z8_THERMAL_GATE=off` 运行。这道把关待改成全程的过热保护。半载期间脚本每 2 秒读一次两路的 Package 温度并取各自的峰值；停载后芯片一秒内就降温，所以在负载中采样。任何一路的峰值离 crit 不到 15 °C，两路峰值相差超过 10 °C，或任一实际物理 socket 缺少半载期间有效的 Package 温度和 crit 读数，就不进满载，步骤记为失败并照常留下 RAS 记录。满载阶段脚本不再检查，头几分钟仍要看着温度。两个阈值是按热阻估的，第一次正常跑完后拿日志里的半载读数校对；缺读数时日志会点名缺少的 Package；先用 `lscpu --online --parse=SOCKET` 和 `sensors` 核对两路。只有读数齐全、确认散热无误而被温度阈值拦下时，用 `Z8_THERMAL_GATE=off bash host/run-step.sh t1-cpu` 放行。
 
 保留 `matrixprod` 作为通用负载，再单独跑 30 分钟 **AVX-512 VNNI**。Xubuntu 26.04 的 stress-ng 0.20.01 提供 `vpdpbusd512` intrinsic。8269CY 启动后应枚举 Linux 标志 `avx512f` 和 `avx512_vnni`。先跑 5 秒确认确有 bogo ops 且压力项通过，再跑双路全核。 [Ubuntu stress-ng VNNI 参数](https://manpages.ubuntu.com/manpages/resolute/man1/stress-ng.1.html) · [Cascade Lake AVX 频率实测](https://www.nas.nasa.gov/hecc/support/kb/cascade-lake-processors_579.html)
 
@@ -107,7 +133,7 @@ bash host/run-step.sh t1-avx
 ## T2. 只测 DDR4
 
 1. 沿用 T1 的硬件。DDR4 仍用 CPU0、CPU1 各自 DIMM 1/3/5/8/10/12。F10 确认 192 GiB、每路六条，NUMA 开、Fast Boot 和 SNC 关。P1000 留在槽 4，无线过渡时 AX210 留在槽 7。
-2. F9 选 Ventoy UEFI，在菜单选现有的 Memtest86+ x86_64。选完整地址范围和默认测试集，Rowhammer 保持关闭。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
+2. F9 选 Ventoy UEFI，在菜单选现有的 Memtest86+ x86_64。选完整地址范围和默认测试集，Rowhammer 保持关闭。Memtest86+ 不经过 Linux，上面的功耗上限对它不生效：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，全部 pass 跑完再打开，这一条还没有实测。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
 3. 回 SanDisk 上的临时 Xubuntu，按下面顺序核容量、开温度采样、跑 Linux 压测。日志都留在 `~/z8-burnin`。
 
 ### 开跑前核容量和 NUMA

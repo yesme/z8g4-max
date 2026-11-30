@@ -24,11 +24,11 @@
 1. 每路装一颗 8269CY、散热器和内存风道。CPU0、CPU1 各在 **DIMM 1/3/5/8/10/12** 装六条 16 GiB DDR4。插槽 4 装 P1000 并接显示器。板载网口优先接网线；需无线过渡时在槽 7 装 AX210 并接天线。槽 1/2/3/5/6 留空，SATA 盘和算力坞等到后续阶段。本机到货时 PMem、P4618、D4800X 和 AX210 已装好：PMem、P4618 和 D4800X 现已拆下，分别在 T3、T4 装回；槽 2/3 的两块直通板留在机内，不接坞。 [到货状态](BIOS.md#到货状态与首次-f10-实拍)
 2. 首次 POST 后进 **F10**，记录 BIOS 与 ME，按手册判断是否需要更新。应用首装值：纯 UEFI、Secure Boot 关闭、AHCI、NUMA 开、SNC 关、HT/Turbo/VT-x/VT-d 开、槽 4 主显示。`1TB Memory Cap = Auto`，PCI Express 和 SATA 电源管理均设为 `Disable`，沿用到正式系统。到货值里要改四项：关 Fast Boot、关 PXE、关 SATA 的 RAID Mode、停用整个 sSATA Controller。保存后重新确认 POST 和 DDR4 容量。装系统前可先按 F2 用 HP 自带诊断跑 Processor、System Board 和 Memory Quick Check。 [HP 自带诊断](BURN-IN.md#hp-自带诊断) [F10 首装值](BIOS.md#f10-首装值) · [T1 固件](FIRMWARE.md#t1-hp-biosme-与-cpu-微码)
 3. 按 **F9 → Ventoy UEFI → Xubuntu 26.04.1 Desktop → Try Xubuntu**。用板载有线或 AX210 过渡联网，核 DHCP、DNS 和 APT，按[挂载步骤](INSTALL.md#挂载-ventoy-与保存-live-日志)试读同一块 Ventoy 数据分区，再把 **SanDisk CZ430** 选作整盘安装目标。此时 FIT 先不接。按安装器提示拔下 Ventoy，从 SanDisk 冷启临时 Xubuntu，再确认能联网。 [Live 联网与 SanDisk 安装](BURN-IN.md#首次-live-联网与临时验机系统)
-4. 在临时系统安装微码和诊断工具，并装好 R580 显卡驱动，重启后确认两颗 CPU、两个 DDR4 NUMA 节点。满载前先跑 60 秒看两路温度。先跑 30 分钟通用 CPU 压测，再跑 30 分钟 AVX-512 VNNI，保存 RAS、温度和满载频率。 [CPU 拷机命令](BURN-IN.md#cpu-拷机)
+4. 在临时系统安装微码和诊断工具，并装好 R580 显卡驱动，重启后确认两颗 CPU、两个 DDR4 NUMA 节点。加全核负载前先把风扇最低转速设到 100、把两路功耗上限设到 195 W，再跑 60 秒看两路温度。先跑 30 分钟通用 CPU 压测，再跑 30 分钟 AVX-512 VNNI，保存 RAS、温度和满载频率。 [CPU 拷机命令](BURN-IN.md#cpu-拷机)
 
 ### T2 · 只测 DDR4
 
-1. 保持 T1 的硬件。F9 进 Ventoy，选 Memtest86+，完整地址范围、默认测试集、Rowhammer 关闭。第 1 pass 是快筛，累计 **4 个完整 pass**，保存零错误结果。
+1. 保持 T1 的硬件。进 Memtest86+ 之前在 F10 关掉 Turbo，跑完再打开。F9 进 Ventoy，选 Memtest86+，完整地址范围、默认测试集、Rowhammer 关闭。第 1 pass 是快筛，累计 **4 个完整 pass**，保存零错误结果。
 2. F9 换回 SanDisk 上的临时系统，先看 DDR4 容量、ECC/EDAC 计数，再做 **144 GiB、4 小时**交错压测。比较前后 CE/UE 和 MCE。发现新增错误或掉条，留在 T2 定位。两轮通过后才加 PMem。 [容量、温度监控及停测](BURN-IN.md#t2-只测-ddr4)
 
 ### T3 · 加 PMem，建并验证正式模型卷
@@ -58,7 +58,7 @@
 
 1. T5 已关机并拔下 SanDisk，此时切断交流电。**断开四张 V100、七块 HC620 和 D4800X**。保留 P4618、P1000、DDR4 与 PMem；仅无线过渡时保留 AX210。USB 只接三星 T3（Ventoy）和三星 FIT。
 2. **F9 → Ventoy UEFI → Xubuntu Desktop → Try Xubuntu**。接板载有线，或用 AX210 过渡联网，在 Live 安装 `mdadm`，打开桌面安装器并导入 `z8/autoinstall.yaml` 的本地副本。核本次识别到的三个 `ID_SERIAL`，放行等待点，再在 GUI 确认写盘。安装器在 FIT 上创建 EFI 和 `/boot`，并在 P4618 上建 RAID0/XFS 根。
-3. 安装器完成并关机后拔掉 **Ventoy**，从 FIT 启动正式 Xubuntu Desktop。核 `/`、`/boot`、`/boot/efi` 的来源，定稿 fstab、Dracut 和 GRUB。再做 FIT 冷启和只读救援演练。准备 [FIT 救援入口](FIT-RECOVERY.md#i1-备好本机救援入口)并运行首份 `sudo z8-recovery-backup --refresh-boot`，然后[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I1 详细命令](INSTALL.md#i1-安装-xubuntu-26041)
+3. 安装器完成并关机后拔掉 **Ventoy**，从 FIT 启动正式 Xubuntu Desktop。核 `/`、`/boot`、`/boot/efi` 的来源，定稿 fstab、Dracut 和 GRUB。加任何全核负载之前，先装[功耗上限的开机单元](BURN-IN.md#cpu-拷机)。再做 FIT 冷启和只读救援演练。准备 [FIT 救援入口](FIT-RECOVERY.md#i1-备好本机救援入口)并运行首份 `sudo z8-recovery-backup --refresh-boot`，然后[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I1 详细命令](INSTALL.md#i1-安装-xubuntu-26041)
 
 ### I2 · 远程登录
 
