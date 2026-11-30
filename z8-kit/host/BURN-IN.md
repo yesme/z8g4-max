@@ -87,6 +87,7 @@ bash host/cpu-power-limit.sh show
 | 195 W | — | 约 180 W，81 °C | `matrixprod` 满载，短测 |
 | 190 W | — | 最高 79 °C | `t1-avx`，20 多分钟 |
 
+- **T1 的两轮 30 分钟都通过。** `t1-cpu` 在 205 W 档、`t1-avx` 在 190 W 档，退出码都是 0，压测前后的硬件错误记录没有新增。这是现场回报的结果，日志留在 SanDisk。
 - **定为 190 W。** 风扇已经全速，没有别的余量。205 W 这一档长跑到 88 °C，离死机只差 5 °C。
 - **实际功耗比设置低十几瓦**，两路还不一样。原因没有查清。判断看温度，不看功耗读数。
 - **热透之后比短测高约 2 °C**，设置每降 5 W，CPU1 约低 2 °C。
@@ -95,11 +96,10 @@ bash host/cpu-power-limit.sh show
 
 `t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。这个单元只对装了它的那个系统生效。T1–T5 用的 SanDisk 临时系统已在 2026-11-30 装好；正式系统在 Samsung FIT 引导的另一块盘上，I1 首启后要[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
 
-**先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个先跑 50% 占空、再跑满载；前者在本机也接近满功耗。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
+**先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个跑满载。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
 
 ```bash
 watch -n 2 "sensors | grep Package"
-stress-ng --cpu "$(nproc)" --cpu-load 50 --cpu-method matrixprod --timeout 60s
 stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 ```
 
@@ -111,7 +111,7 @@ stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 bash host/run-step.sh t1-cpu
 ```
 
-这一步记录双路 CPU、微码和 DDR4 NUMA 节点，先跑 5 分钟全核 50% 占空的预热，再跑 30 分钟 `matrixprod`，比较前后的 RAS。预热在本机接近满功耗，CPU1 又在下风处，下面的两个阈值容易误拦：先手动满载 15 分钟确认温度稳住，再用 `Z8_THERMAL_GATE=off` 运行。这道把关待改成全程的过热保护。半载期间脚本每 2 秒读一次两路的 Package 温度并取各自的峰值；停载后芯片一秒内就降温，所以在负载中采样。任何一路的峰值离 crit 不到 15 °C，两路峰值相差超过 10 °C，或任一实际物理 socket 缺少半载期间有效的 Package 温度和 crit 读数，就不进满载，步骤记为失败并照常留下 RAS 记录。满载阶段脚本不再检查，头几分钟仍要看着温度。两个阈值是按热阻估的，第一次正常跑完后拿日志里的半载读数校对；缺读数时日志会点名缺少的 Package；先用 `lscpu --online --parse=SOCKET` 和 `sensors` 核对两路。只有读数齐全、确认散热无误而被温度阈值拦下时，用 `Z8_THERMAL_GATE=off bash host/run-step.sh t1-cpu` 放行。
+这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每 2 秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线取传感器的 high，本机是 87 °C；没有 high 时取 crit 减 6 °C。结束后日志里有两路各自的峰值。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 4 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
 
 保留 `matrixprod` 作为通用负载，再单独跑 30 分钟 **AVX-512 VNNI**。Xubuntu 26.04 的 stress-ng 0.20.01 提供 `vpdpbusd512` intrinsic。8269CY 启动后应枚举 Linux 标志 `avx512f` 和 `avx512_vnni`。先跑 5 秒确认确有 bogo ops 且压力项通过，再跑双路全核。 [Ubuntu stress-ng VNNI 参数](https://manpages.ubuntu.com/manpages/resolute/man1/stress-ng.1.html) · [Cascade Lake AVX 频率实测](https://www.nas.nasa.gov/hecc/support/kb/cascade-lake-processors_579.html)
 
@@ -127,7 +127,7 @@ sudo apt install linux-tools-common "linux-tools-$(uname -r)"
 bash host/run-step.sh t1-avx-temperature
 ```
 
-负载终端先确认 AVX-512 VNNI 标志和 5 秒预检，过一遍同样的半载和温度检查，再跑 30 分钟双路负载，完成后继续采硬件事件。
+负载终端先确认 AVX-512 VNNI 标志和 5 秒预检，再跑 30 分钟双路负载，完成后继续采硬件事件。
 
 ```bash
 bash host/run-step.sh t1-avx
@@ -182,7 +182,7 @@ bash host/run-step.sh t2-memory
 bash host/run-step.sh t2-temperature
 ```
 
-从开跑开始盯温度，读数趋稳后定时查看。**任一路 `PkgTmp` 到 `crit − 5°C`、总览行出现 `CoreThr > 0`、DIMM 出现高温告警、风扇停转或系统报过热，立即到压测终端按 Ctrl+C。** `crit − 5°C` 是本次验机选用的人工停测线。停负载后保留采样到温度回落，保存日志和 BIOS Event Log。检查散热器安装、风扇和风道，复测前先归档这一轮日志，再用相同 144 GiB 配置重跑。 [Intel 硬件热保护与 Linux 计数](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html)
+从开跑开始盯温度，读数趋稳后定时查看。**任一路 `PkgTmp` 到 `crit − 5°C`、总览行出现 `CoreThr > 0`、DIMM 出现高温告警、风扇停转或系统报过热，立即到压测终端按 Ctrl+C。** `t2-ddr4` 自己会在任一路到 87 °C 时结束负载；节流计数、DIMM 告警和风扇仍要靠人看。停负载后保留采样到温度回落，保存日志和 BIOS Event Log。检查散热器安装、风扇和风道，复测前先归档这一轮日志，再用相同 144 GiB 配置重跑。 [Intel 硬件热保护与 Linux 计数](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html)
 
 ### 跑满 144 GiB、4 小时
 
