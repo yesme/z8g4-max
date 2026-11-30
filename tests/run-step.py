@@ -153,8 +153,8 @@ elif stage == "warm-up":
     assert run("t1-power-limit", "195", "205", target=fixture).returncode == 2
     assert {limit.read_text() for limit in limits} == {"205000000\n", "266500000\n"}
     result = run("t1-power-limit", target=fixture)
-    assert result.returncode == 0 and "package-1: long-term 195.0 W over 32.0 s, short-term 195.0 W" in result.stdout
-    assert {limit.read_text() for limit in limits} == {"195000000\n"}
+    assert result.returncode == 0 and "package-1: long-term 190.0 W over 32.0 s, short-term 190.0 W" in result.stdout
+    assert {limit.read_text() for limit in limits} == {"190000000\n"}
     result = run("t1-power-limit", "205", target=fixture)
     assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
 

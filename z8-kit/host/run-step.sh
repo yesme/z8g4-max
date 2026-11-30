@@ -7,7 +7,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
 
   t1-network                   Check Ethernet or transitional Wi-Fi, DNS and APT
   t1-cpu-prepare               Install microcode and CPU diagnostics before reboot
-  t1-power-limit [WATTS]       Hold both CPU packages at 195 W or the given level, without bursts; repeat after every boot
+  t1-power-limit [WATTS]       Hold both CPU packages at 190 W or the given level, without bursts; repeat after every boot
   t1-cpu                       Warm up at half load, then run the 30-minute general CPU stress test
   t1-avx                       Run the VNNI preflight, the same warm-up and the 30-minute stress test
   t1-avx-temperature           Stream per-core AVX temperature, frequency and power

@@ -129,12 +129,13 @@ T1 装在 SanDisk 临时系统里的功耗上限单元不会带到这套系统�
 ```bash
 sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
 sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
+sudo install -m 0644 host/z8-cpu-power.env.example /etc/z8-cpu-power.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now z8-cpu-power-limit.service
 bash host/cpu-power-limit.sh show
 ```
 
-两路都应显示长时和短时上限为 195 W。T1 定下的是别的档位时，在 `/etc/z8-cpu-power.env` 写一行 `Z8_CPU_POWER_WATTS=…` 再重启这个服务。
+两路都应显示长时和短时上限为 190 W。这是 T1 在 SanDisk 临时系统上定下的档位，随套件里的 `z8-cpu-power.env.example` 带过来，不用从 SanDisk 拷。之后换档位时改 `/etc/z8-cpu-power.env` 再重启这个服务，并把套件里的样例改成同一个值。
 
 - **`i1-boot` 会核对**这个单元已启用、上限已生效，否则这一步失败。
 - **`z8-infer.service` 和 `z8-buildbarn-worker.service` 依赖它**，没装时这两个服务起不来。

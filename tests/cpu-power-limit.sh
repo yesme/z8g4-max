@@ -58,11 +58,14 @@ for bad in 99 206 240 195.5 0195 abc -1 ''; do
 done
 if limit 195 show 2> /dev/null; then exit 1; fi
 
-# The default caps both limits of both packages at 195 W and leaves the windows and other zones alone.
+# The default caps both limits of both packages at 190 W and leaves the windows and other zones alone.
 output=$(limit)
-[[ $output == "package-0: long-term 195.0 W over 32.0 s, short-term 195.0 W
-package-1: long-term 195.0 W over 32.0 s, short-term 195.0 W" ]]
-[[ $(values) == '195000000 195000000 195000000 195000000' ]]
+[[ $output == "package-0: long-term 190.0 W over 32.0 s, short-term 190.0 W
+package-1: long-term 190.0 W over 32.0 s, short-term 190.0 W" ]]
+[[ $(values) == '190000000 190000000 190000000 190000000' ]]
+# The installed settings file names the same level as the built-in default, and the unit can read it.
+[[ $(grep -v '^#' z8-kit/host/z8-cpu-power.env.example) == 'Z8_CPU_POWER_WATTS=190' ]]
+grep -qx 'EnvironmentFile=-/etc/z8-cpu-power.env' z8-kit/host/systemd/z8-cpu-power-limit.service
 [[ $(< "$tmp/powercap/intel-rapl:0:0/constraint_0_power_limit_uw") == 50000000 ]]
 [[ $(< "$tmp/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw") == 266500000 ]]
 [[ $(cat "$tmp"/powercap/intel-rapl:[01]/constraint_0_time_window_us | xargs) == '31981568 31981568' ]]
