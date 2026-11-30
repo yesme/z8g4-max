@@ -60,23 +60,40 @@ bash host/run-step.sh t1-cpu-prepare
 - **默认的风扇策略跟不上。** 约 200 W 时 CPU0 是 79 °C，CPU1 是 92 °C。
 - **`--cpu-load 50` 不是半功耗。** 所有核都醒着，睿频把空出的预算用掉，实测每路 192–202 W。
 
-所以先做两处设置。F10 里把 `Advanced → Built-In Device Options → Increase Idle Fan Speed (%)` 设为 100。进系统后从 `z8-kit` 根运行下面的命令，把两路的长时和短时上限都设为 195 W，两项相等就不再有突发。
+所以先做两处设置。F10 里把 `Advanced → Built-In Device Options → Increase Idle Fan Speed (%)` 设为 100。进系统后从 `z8-kit` 根运行下面的命令，把两路的长时和短时上限都设为 190 W，两项相等就不再有突发。
 
 ```bash
 bash host/run-step.sh t1-power-limit
 ```
 
-这个设置重启后失效，所以再装一个开机单元。换档位时在 `/etc/z8-cpu-power.env` 写一行 `Z8_CPU_POWER_WATTS=…`（100 到 205）再重启这个服务。
+这个设置重启后失效，所以再装一个开机单元和它的档位文件。换档位时改 `/etc/z8-cpu-power.env` 里的 `Z8_CPU_POWER_WATTS`（100 到 205），再重启这个服务。
 
 ```bash
 sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
 sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
+sudo install -m 0644 host/z8-cpu-power.env.example /etc/z8-cpu-power.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now z8-cpu-power-limit.service
 bash host/cpu-power-limit.sh show
 ```
 
-`t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。195 W 下的长时间稳定性、风扇最低转速能降到多少，都还待实测。这个单元只对装了它的那个系统生效。T1–T5 用的 SanDisk 临时系统已在 2026-11-30 装好；正式系统在 Samsung FIT 引导的另一块盘上，I1 首启后要[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
+**2026-11-30 的实测，风扇最低转速 100、室温约 22 °C。** 功耗和频率取自 `turbostat` 的 `PkgWatt` 和 `Bzy_MHz`。
+
+| 两项上限的设置 | CPU0 | CPU1 | 负载和时长 |
+|---|---|---|---|
+| 固件默认，205 W 和 266.5 W | 242 W，83 °C | 236 W，93 °C | `matrixprod` 满载，60 秒内到上限 |
+| 205 W | 186 W，72 °C，2,877 MHz | 194 W，86 °C，3,014 MHz | `matrixprod` 满载，短测 |
+| 205 W | — | 最高 88 °C | `t1-cpu` 30 分钟，跑完 |
+| 195 W | — | 约 180 W，81 °C | `matrixprod` 满载，短测 |
+| 190 W | — | 最高 79 °C | `t1-avx`，20 多分钟 |
+
+- **定为 190 W。** 风扇已经全速，没有别的余量。205 W 这一档长跑到 88 °C，离死机只差 5 °C。
+- **实际功耗比设置低十几瓦**，两路还不一样。原因没有查清。判断看温度，不看功耗读数。
+- **热透之后比短测高约 2 °C**，设置每降 5 W，CPU1 约低 2 °C。
+- **CPU 温度跟着进风温度走。** 室温每高 1 °C，CPU1 大约也高 1 °C。按此推算，室温 30 °C 时 190 W 这一档会到 87 °C 上下。
+- **T3 装完 PMem 之后、入夏之前各重新量一次**，届时可能要再降。
+
+`t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。这个单元只对装了它的那个系统生效。T1–T5 用的 SanDisk 临时系统已在 2026-11-30 装好；正式系统在 Samsung FIT 引导的另一块盘上，I1 首启后要[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
 
 **先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个先跑 50% 占空、再跑满载；前者在本机也接近满功耗。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
 
