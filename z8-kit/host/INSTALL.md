@@ -122,6 +122,26 @@ img=$(mktemp) && mkfs.xfs -N -m crc=1,reflink=1 -d "file,name=$img,size=5960g,su
 rm -f -- "$img"
 ```
 
+### 首启后先装 CPU 功耗上限
+
+T1 装在 SanDisk 临时系统里的功耗上限单元不会带到这套系统。它是另一块盘上的另一个系统，而固件每次开机都把上限恢复成默认值。F10 里的风扇最低转速存在主板上，不用重设。加任何全核负载之前，从 `z8-kit` 根执行：
+
+```bash
+sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
+sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now z8-cpu-power-limit.service
+bash host/cpu-power-limit.sh show
+```
+
+两路都应显示长时和短时上限为 195 W。T1 定下的是别的档位时，在 `/etc/z8-cpu-power.env` 写一行 `Z8_CPU_POWER_WATTS=…` 再重启这个服务。
+
+- **`i1-boot` 会核对**这个单元已启用、上限已生效，否则这一步失败。
+- **`z8-infer.service` 和 `z8-buildbarn-worker.service` 依赖它**，没装时这两个服务起不来。
+- **Live 环境和 Memtest86+ 没有这个上限。** 不要在 Live 里跑压测；Memtest86+ 之前按拷机手册在 F10 关掉 Turbo。
+
+[依据和实测](BURN-IN.md#cpu-拷机)
+
 ### 首启后定稿挂载参数
 
 按 [全机挂载表](MOUNTS.md) 和 [fstab 样例](fstab-boot.example) 修改安装器写好的三行。保留实际文件系统 UUID 及其他行，完成 `findmnt --verify` 后更新 initramfs 和 GRUB。另在 `/etc/mdadm/mdadm.conf` 核对目标阵列 UUID，避免重复写入 ARRAY 项。将 `mdraid` 模块和 `nvme`、`raid0`、`xfs` 驱动写入 Dracut 的持久配置，供本次和以后构建 initramfs 使用。 [Dracut 26.04 配置手册](https://manpages.ubuntu.com/manpages/resolute/man5/dracut.conf.5.html)

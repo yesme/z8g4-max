@@ -368,6 +368,11 @@ run_step() {
             sudo mdadm --detail "$(findmnt -n -M / -o SOURCE)"
             sudo xfs_info /
             sudo lsinitrd -m "/boot/initrd.img-$(uname -r)"
+            # The cap installed on the SanDisk test system stays there; this system needs its own unit.
+            systemctl is-enabled --quiet z8-cpu-power-limit.service ||
+                fail 'Install and enable z8-cpu-power-limit.service first: host/INSTALL.md, I1.4.'
+            bash host/cpu-power-limit.sh check
+            bash host/cpu-power-limit.sh show
             ;;
         i2-remote)
             hostnamectl --static

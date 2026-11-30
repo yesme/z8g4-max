@@ -271,7 +271,7 @@ for path in /etc/fstab /etc/mdadm/mdadm.conf /etc/default/grub \
     /etc/apt/preferences.d/z8-no-hwe /etc/apt/preferences.d/z8-nvidia-580 \
     /etc/apt/apt.conf.d/{51z8-kernel-manual,99z8-fit-boot} /etc/sudoers.d/z8-recovery-export \
     /etc/udev/rules.d/*z8*.rules /etc/default/irqbalance \
-    /etc/sysctl.d/90-z8-tiering.conf /etc/modprobe.d/*zfs*.conf /etc/z8-infer-cpu.env \
+    /etc/sysctl.d/90-z8-tiering.conf /etc/modprobe.d/*zfs*.conf /etc/z8-infer-cpu.env /etc/z8-cpu-power.env \
     /etc/z8-storage/{hybrid.tsv,storage.env,pmem-model.env,pmem-kmem.env,recovery-notes.txt,model-manifest.txt,cold-layout.json} \
     /etc/systemd/system/{z8-*.service,z8-*.timer,z8*.slice,data-other.mount} \
     /etc/systemd/system/{z8-*.service,z8*.slice,data-other.mount}.d/*.conf \
