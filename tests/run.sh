@@ -19,6 +19,7 @@ bash tests/pmem.sh
 bash tests/numa-report.sh
 bash tests/serve-llama.sh
 python3 tests/cpu-layout.py
+bash tests/cpu-power-limit.sh
 python3 -B tests/inference-probe.py
 python3 -B tests/macos-launch-agents.py
 python3 -B tests/run-step.py

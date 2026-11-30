@@ -132,6 +132,32 @@ elif stage == "warm-up":
     workload.chmod(0o755)
     stress_log = root / "stress.log"
 
+    # The stress steps start only when no package may burst above the cooler rating.
+    limiter = script.with_name("cpu-power-limit.sh").read_text()
+    (fixture_host / "cpu-power-limit.sh").write_text(limiter.replace("/sys/class/powercap", f"{root}/powercap"))
+    limits = []
+    for index in (0, 1):
+        zone = root / f"powercap/intel-rapl:{index}"
+        zone.mkdir(parents=True)
+        (zone / "name").write_text(f"package-{index}\n")
+        for number, (kind, microwatts, window) in enumerate((("long_term", 205000000, 31981568),
+                                                              ("short_term", 266500000, 999424))):
+            (zone / f"constraint_{number}_name").write_text(kind + "\n")
+            (zone / f"constraint_{number}_power_limit_uw").write_text(f"{microwatts}\n")
+            (zone / f"constraint_{number}_time_window_us").write_text(f"{window}\n")
+            limits.append(zone / f"constraint_{number}_power_limit_uw")
+    result = run("t1-cpu", target=fixture)
+    assert result.returncode == 1 and not stress_log.exists(), result.stdout + result.stderr
+    assert "package-1 may draw 266.5 W in bursts" in result.stdout and "t1-power-limit" in result.stdout, result.stdout
+    assert run("t1-power-limit", "240", target=fixture).returncode == 2
+    assert run("t1-power-limit", "195", "205", target=fixture).returncode == 2
+    assert {limit.read_text() for limit in limits} == {"205000000\n", "266500000\n"}
+    result = run("t1-power-limit", target=fixture)
+    assert result.returncode == 0 and "package-1: long-term 195.0 W over 32.0 s, short-term 195.0 W" in result.stdout
+    assert {limit.read_text() for limit in limits} == {"195000000\n"}
+    result = run("t1-power-limit", "205", target=fixture)
+    assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
+
     def packages(*temperatures):
         for index, temperature in enumerate(temperatures):
             sensor = root / f"hwmon/hwmon{index}"
@@ -155,6 +181,10 @@ elif stage == "warm-up":
 
     result, stages = cpu_step(64, 60)
     assert result.returncode == 0 and stages == ["warm-up", "full"], result.stdout + result.stderr
+    limits[1].write_text("240000000\n")
+    result, stages = cpu_step(64, 60, Z8_POWER_CHECK="off")
+    assert result.returncode == 0 and stages == ["warm-up", "full"], result.stdout + result.stderr
+    limits[1].write_text("205000000\n")
     assert "--cpu-load 50" in stress_log.read_text().splitlines()[0]
     assert "Package id 0: peak 64 °C, limit 93 °C" in result.stdout and "\nCore 0: " not in result.stdout, result.stdout
     for temperatures, problem in (((79, 76), "within 15 °C of its limit"), ((72, 60), "differ by 12 °C")):
@@ -214,5 +244,5 @@ elif stage == "warm-up":
     assert interrupt("warm-up") == ["warm-up"]
     assert interrupt("full") == ["warm-up", "full"]
 
-print("Step runner tests passed: GPU arguments, SMART errors, Ethernet-only setup, the CPU thermal gate "
+print("Step runner tests passed: GPU arguments, SMART errors, Ethernet-only setup, the CPU power limit, the thermal gate "
       "and Ctrl+C with post-stress RAS.")
