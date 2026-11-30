@@ -1,8 +1,9 @@
 [Unit]
 Description=Linux Buildbarn worker using the shared tiered CAS
 BindsTo=z8-buildbarn.service
-Requires=z8-pmem-kmem.service
-After=z8-buildbarn.service z8-pmem-kmem.service
+# 72 compile actions are an all-core load: never start them while a CPU package may burst above the cooler rating.
+Requires=z8-pmem-kmem.service z8-cpu-power-limit.service
+After=z8-buildbarn.service z8-pmem-kmem.service z8-cpu-power-limit.service
 
 [Service]
 Type=oneshot

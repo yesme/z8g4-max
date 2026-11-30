@@ -266,7 +266,7 @@ sudo docker compose -f compose.tiered.yaml -f compose.worker.yaml pull runner-in
 sudo docker compose -f compose.yaml pull cache
 ```
 
-`build cache` 在本机构建[带顺序填库补丁的 bb-storage](../buildbarn/README.md#冷库只写三个-new-块)，构建中先跑补丁的验收测试，需要几分钟。最后一行取上游镜像，留给全 XFS 回退。
+`build cache` 在本机构建[带顺序填库补丁的 bb-storage](../buildbarn/README.md#冷库只写三个-new-块)，构建中先跑补丁的验收测试，需要几分钟。最后一行取上游镜像，留给全 XFS 回退。worker 单元依赖 I1 装的 `z8-cpu-power-limit.service`，`verify` 报找不到它时先按[安装手册](../host/INSTALL.md#首启后先装-cpu-功耗上限)装好。
 
 主方案在 P4618 上创建热存储目录，在 PMem 模型卷上创建热 CS 索引目录并设 2 MiB extent 提示。固定镜像默认 UID 0，使用 rootful Docker 默认用户映射。Compose 由 `z8-cold.service` 生成 `devices` 列表及容器可见的固定路径，启动前守卫核对所有可用切片的表和大小、活动分片的 checkpoint、热层 XFS 路径、热索引目录的 DAX 挂载与 extent 提示，以及既有文件几何。模型卷暂不可用时按 [热 CS 索引的位置](../buildbarn/README.md#热-cs-索引的位置)把索引放回 P4618。
 

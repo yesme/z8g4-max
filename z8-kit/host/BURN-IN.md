@@ -76,7 +76,7 @@ sudo systemctl enable --now z8-cpu-power-limit.service
 bash host/cpu-power-limit.sh show
 ```
 
-`t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。195 W 下的长时间稳定性、风扇最低转速能降到多少，都还待实测。正式系统在 I1 首启后装同一个单元。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
+`t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。195 W 下的长时间稳定性、风扇最低转速能降到多少，都还待实测。这个单元只对装了它的那个系统生效。T1–T5 用的 SanDisk 临时系统已在 2026-11-30 装好；正式系统在 Samsung FIT 引导的另一块盘上，I1 首启后要[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
 
 **先跑 60 秒看两路温度。** 首次上机和每次重装散热器后都做。开两个终端，一个看温度，一个先跑 50% 占空、再跑满载；前者在本机也接近满功耗。本机 8269CY 的 `sensors` 上限是 high 87 °C、crit 93 °C。
 

@@ -1,7 +1,9 @@
 [Unit]
 Description=Local DeepSeek with dedicated physical CPU cores
 BindsTo=z8-pmem-model.service
-After=z8-pmem-model.service
+# The CPU power cap belongs to each installed system; without it this machine freezes under load.
+Requires=z8-cpu-power-limit.service
+After=z8-pmem-model.service z8-cpu-power-limit.service
 ConditionFileIsExecutable=/home/jackywang/.config/z8-infer/launch.sh
 
 [Service]
