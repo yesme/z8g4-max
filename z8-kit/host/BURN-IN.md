@@ -150,8 +150,17 @@ bash host/run-step.sh t1-avx
 ## T2. 只测 DDR4
 
 1. 沿用 T1 的硬件。DDR4 仍用 CPU0、CPU1 各自 DIMM 1/3/5/8/10/12。F10 确认 192 GiB、每路六条，NUMA 开、Fast Boot 和 SNC 关。P1000 留在槽 4，无线过渡时 AX210 留在槽 7。
-2. F9 选 Ventoy UEFI，在菜单选现有的 Memtest86+ x86_64。选完整地址范围和默认测试集，Rowhammer 保持关闭。Memtest86+ 不经过 Linux，上面的功耗上限对它不生效：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，全部 pass 跑完再打开，这一条还没有实测。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
+2. F9 选 Ventoy UEFI，在菜单选现有的 Memtest86+ x86_64。选完整地址范围和默认测试集，Rowhammer 保持关闭。进 Memtest86+ 之前先按本节末尾的说明在 F10 关掉 Turbo。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
 3. 回 SanDisk 上的临时 Xubuntu，按下面顺序核容量、开温度采样、跑 Linux 压测。日志都留在 `~/z8-burnin`。
+
+**Memtest86+ 期间关掉 Turbo。** 2026-12-01 定下，依据是 Memtest86+ 的文档、源码和维护者的实测，本机的结果待记录。
+
+- **它是全核负载。** 默认开多核、并行模式，每个物理核各测一段内存；HT 伙伴线程默认不用。本机就是 52 个核同时在跑。只有个别测试项用单核，那时等待的核默认会被挂起。 [默认行为](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md) · [等待的核默认挂起](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L115)
+- **功耗不低。** 维护者在双路 Xeon E5-2667 v4 的 DL380 Gen9 上量到全部 16 核时整机平均约 260 W、峰值 280 W；四路的 R820 空闲约 120 W，长跑时 600 W 以上。没有 8269CY 或 Z8 G4 的数据。 [维护者的测量](https://github.com/memtest86plus/memtest86plus/discussions/12)
+- **本机的三样保护在这里都没有。** 190 W 的功耗上限和到 87 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
+- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。四个 pass 跑完后改回 Enable，再回 Linux。内存测试主要受内存速度限制，关掉后不会慢多少。
+- **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 87 °C 低，是给“显示的可能是 CPU0”留出 10 °C。
+- **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
 
 ### 开跑前核容量和 NUMA
 
