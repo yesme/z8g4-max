@@ -132,9 +132,16 @@ hold_cpu_power() {
     bash host/cpu-power-limit.sh show
 }
 
+# A long load outlasts the credentials that sudo caches. Without them the RAS queries after the load wait
+# for a password that nobody is there to type, and the step ends as a failure.
+keep_sudo() {
+    set +x
+    while sleep 60; do sudo -n -v 2>/dev/null || true; done
+}
+
 stress_with_ras() {
     # The watchdog ends the children of this shell; inside a background job BASHPID would be its own.
-    local result=0 interrupted=0 samples='' watchdog='' shell=$BASHPID
+    local result=0 interrupted=0 samples='' watchdog='' keeper shell=$BASHPID
     # At the firmware default a package draws about 240 W for most of a minute after idle. The coolers
     # are rated for 205 W, and this machine freezes when a package reaches its thermal limit.
     if [[ ${Z8_POWER_CHECK:-on} != off ]]; then bash host/cpu-power-limit.sh check; fi
@@ -151,8 +158,13 @@ stress_with_ras() {
         thermal_watchdog "$samples" "$shell" &
         watchdog=$!
     fi
+    # Away from the log pipe, so that a sleep left behind does not hold the step open.
+    keep_sudo > /dev/null 2>&1 &
+    keeper=$!
     "$@" || result=$?
     trap - INT
+    kill "$keeper" 2>/dev/null || true
+    wait "$keeper" 2>/dev/null || true
     if [[ -n "$watchdog" ]]; then
         kill "$watchdog" 2>/dev/null || true
         wait "$watchdog" 2>/dev/null || true

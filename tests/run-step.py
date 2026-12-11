@@ -22,7 +22,7 @@ with TemporaryDirectory() as directory:
     logs = root / "logs"
     env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": str(root),
            "Z8_LOG_DIR": str(logs), "Z8_FIXTURE": str(root)}
-    stub(fake_bin / "sudo", 'exec "$@"')
+    stub(fake_bin / "sudo", 'if [[ "$*" == "-n -v" ]]; then echo kept >> "$Z8_FIXTURE/sudo-kept.log"; exit; fi\nexec "$@"')
     stub(fake_bin / "systemctl", 'echo "$*" >> "$Z8_FIXTURE/systemctl.log"')
     stub(fake_bin / "numactl", ":")
     stub(fake_bin / "ras-mc-ctl", 'printf "RAS %s\\n" "$1"')
@@ -310,6 +310,11 @@ else:
     readings = result.stdout.split("\n[Last package readings in °C, one second apart]\n")[1]
     assert re.search(r"^Package id 0:( 64){2,}\nPackage id 1:( 60){2,}$", readings, re.M), result.stdout
     assert "\nCore 0: " not in result.stdout and "Stopped the load" not in result.stdout, result.stdout
+    # The cached sudo credentials are renewed while the load runs, and no longer once the step has ended.
+    kept = (root / "sudo-kept.log").read_text()
+    assert kept.startswith("kept\n"), kept
+    time.sleep(0.3)
+    assert (root / "sudo-kept.log").read_text() == kept
     limits[1].write_text("240000000\n")
     result, stages = cpu_step(64, 60, Z8_POWER_CHECK="off")
     assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
