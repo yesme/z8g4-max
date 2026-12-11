@@ -114,7 +114,7 @@ stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 bash host/run-step.sh t1-cpu
 ```
 
-这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 9 °C，本机是 84 °C。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数，峰值还会在屏幕最后的 `Finished` 一行上方再打一遍。原先的停止线是 87 °C、每 2 秒采样一次，风扇最低转速 20 的那一次读到 91–92 °C 才停下，离死机只差 1–2 °C，所以收紧。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 4 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
+这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 9 °C，本机是 84 °C。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数，峰值还会在屏幕最后的 `Finished` 一行上方再打一遍。原先的停止线是 87 °C、每 2 秒采样一次，风扇最低转速 20 的那一次读到 91–92 °C 才停下，离死机只差 1–2 °C，所以收紧。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 2 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
 
 保留 `matrixprod` 作为通用负载，再单独跑 30 分钟 **AVX-512 VNNI**。Xubuntu 26.04 的 stress-ng 0.20.01 提供 `vpdpbusd512` intrinsic。8269CY 启动后应枚举 Linux 标志 `avx512f` 和 `avx512_vnni`。先跑 5 秒确认确有 bogo ops 且压力项通过，再跑双路全核。 [Ubuntu stress-ng VNNI 参数](https://manpages.ubuntu.com/manpages/resolute/man1/stress-ng.1.html) · [Cascade Lake AVX 频率实测](https://www.nas.nasa.gov/hecc/support/kb/cascade-lake-processors_579.html)
 
@@ -211,7 +211,7 @@ bash host/run-step.sh t2-temperature
 
 从开跑开始盯温度，读数趋稳后定时查看。**任一路 `PkgTmp` 到 `crit − 5°C`、总览行出现 `CoreThr > 0`、DIMM 出现高温告警、风扇停转或系统报过热，立即到压测终端按 Ctrl+C。** `t2-ddr4` 自己会在任一路到 84 °C 时结束负载；节流计数、DIMM 告警和风扇仍要靠人看。停负载后保留采样到温度回落，保存日志和 BIOS Event Log。检查散热器安装、风扇和风道，复测前先归档这一轮日志，再用相同 144 GiB 配置重跑。 [Intel 硬件热保护与 Linux 计数](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html)
 
-### 跑满 144 GiB、4 小时
+### 跑满 144 GiB、2 小时
 
 在另一个终端执行。压测退出后照常收集日志。
 
@@ -221,11 +221,11 @@ bash host/run-step.sh t2-ddr4 0,1
 
 把 `0,1` 换成上一步看到的两个 DDR4 节点号。脚本核两路有 CPU 且各有超过 72 GiB 空闲，交错分配 144 GiB，保存压测前后两次 ECC/RAS 和内核事件。
 
-放行要求是完成 4 小时、`Status: PASS`，且无新增 CE/UE、MCE 或掉条。跑完再停止温度采样。若中途停测，记录停测原因及当时的温度和日志。
+放行要求是完成 2 小时、`Status: PASS`，且无新增 CE/UE、MCE 或掉条。原定 4 小时，2026-12-11 现场决定缩短为 2 小时；这个时长本来没有硬性依据，跑得越久抓到偶发错误的机会越大。跑完再停止温度采样。若中途停测，记录停测原因及当时的温度和日志。
 
 ### 70 GiB 只用于单路定位
 
-双路出现读写校验错误或新增内存相关的 CE、UE、MCE，要判断故障在哪一路时，再逐路跑 **70 GiB**（`-M 71680`）。掉条先恢复正常枚举，触发热告警先处理散热。单路定位沿用上面的监控，按实机把命令最后的 `0` 改为待查节点，每次只跑一路。`-s 14400` 是最长运行时间，复现就可停。故障排除后，以双路 144 GiB 完整跑通作为 T2 放行依据。 [numactl 的绑核与绑内存](https://manpages.ubuntu.com/manpages/resolute/man8/numactl.8.html)
+双路出现读写校验错误或新增内存相关的 CE、UE、MCE，要判断故障在哪一路时，再逐路跑 **70 GiB**（`-M 71680`）。掉条先恢复正常枚举，触发热告警先处理散热。单路定位沿用上面的监控，按实机把命令最后的 `0` 改为待查节点，每次只跑一路。`-s 7200` 是最长运行时间，复现就可停。故障排除后，以双路 144 GiB 完整跑通作为 T2 放行依据。 [numactl 的绑核与绑内存](https://manpages.ubuntu.com/manpages/resolute/man8/numactl.8.html)
 
 ```bash
 bash host/run-step.sh t2-ddr4 0

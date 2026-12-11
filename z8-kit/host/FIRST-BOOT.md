@@ -29,7 +29,7 @@
 ### T2 · 只测 DDR4
 
 1. 保持 T1 的硬件。进 Memtest86+ 之前在 F10 关掉 Turbo，跑完再打开。Ventoy 盘上没有 Memtest86+ 时先按[拷机手册](BURN-IN.md#t2-只测-ddr4)从 Ubuntu 的包里拷一份 ISO 过去。F9 进 Ventoy，选 Memtest86+，完整地址范围、默认测试集、Rowhammer 关闭。第 1 pass 是快筛，累计 **4 个完整 pass**，保存零错误结果。
-2. F9 换回 SanDisk 上的临时系统，先看 DDR4 容量、ECC/EDAC 计数，再做 **144 GiB、4 小时**交错压测。比较前后 CE/UE 和 MCE。发现新增错误或掉条，留在 T2 定位。两轮通过后才加 PMem。 [容量、温度监控及停测](BURN-IN.md#t2-只测-ddr4)
+2. F9 换回 SanDisk 上的临时系统，先看 DDR4 容量、ECC/EDAC 计数，再做 **144 GiB、2 小时**交错压测。比较前后 CE/UE 和 MCE。发现新增错误或掉条，留在 T2 定位。两轮通过后才加 PMem。 [容量、温度监控及停测](BURN-IN.md#t2-只测-ddr4)
 
 ### T3 · 加 PMem，建并验证正式模型卷
 
