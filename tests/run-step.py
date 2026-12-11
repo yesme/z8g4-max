@@ -118,6 +118,8 @@ esac
         "Total time to complete Offline \ndata collection: \t\t(  101) seconds.\n"
         "  1 Raw_Read_Error_Rate     PO-R--   100   100   016    -    0\n"
         "  5 Reallocated_Sector_Ct   PO--CK   100   100   005    -    0\n"
+        "  9 Power_On_Hours          -O--C-   094   094   000    -    48890\n"
+        " 19 Unknown_Attribute       -O--C-   100   100   000    -    0\n"
         "197 Current_Pending_Sector  -O---K   100   100   000    -    0\n"
         "198 Offline_Uncorrectable   ---R--   100   100   000    -    0\n"
         "199 UDMA_CRC_Error_Count    -O-R--   200   200   000    -    0\n"
@@ -141,6 +143,7 @@ esac
   Self-test execution status: ( 249) Self-test routine in progress...
     90% of test remaining.
   5 Reallocated_Sector_Ct PO--CK 100 100 005 - 0
+  9 Power_On_Hours -O--C- 094 094 000 - 48890
   197 Current_Pending_Sector -O---K 100 100 000 - 0
   198 Offline_Uncorrectable ---R-- 100 100 000 - 0
   199 UDMA_CRC_Error_Count -O-R-- 200 200 000 - 0
@@ -148,7 +151,7 @@ esac
   Current Temperature: 38 Celsius
 ata-HC620-1
 """), summary
-    assert summary.count("90% of test remaining.") == 7 and "Raw_Read_Error_Rate" not in summary
+    assert summary.count("90% of test remaining.") == 7 and "Raw_Read" not in summary and "Unknown" not in summary
     assert "alias" not in summary and "SanDisk" not in summary and "part1" not in summary
     env["Z8_SMART_STATUS"] = "64"
     result = run("t4-hdd-status", target=fixture)
