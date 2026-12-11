@@ -7,7 +7,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
 
   t1-network                   Check Ethernet or transitional Wi-Fi, DNS and APT
   t1-cpu-prepare               Install microcode and CPU diagnostics before reboot
-  t1-power-limit [WATTS]       Hold both CPU packages at 190 W or the given level, without bursts; repeat after every boot
+  t1-power-limit [WATTS]       Hold both CPU packages at WATTS, now and after every boot; without WATTS, at the saved level
   t1-cpu                       Run the 30-minute general CPU stress test
   t1-avx                       Run the VNNI preflight and the 30-minute AVX-512 stress test
   t1-avx-temperature           Stream per-core AVX temperature, frequency and power
@@ -107,6 +107,29 @@ thermal_readings() {
     done < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
     (( !missing )) || echo 'Load the sensor driver with: sudo modprobe coretemp. Z8_THERMAL_GATE=off runs without the automatic stop.' >&2
     return "$missing"
+}
+
+# Hold the CPU packages at one power level, now and after every boot. Without a level the saved one is
+# applied again, or the kit default on a system that has none saved.
+hold_cpu_power() {
+    local settings=/etc/z8-cpu-power.env saved
+    if (( $# == 0 )) && [[ -r "$settings" ]]; then
+        saved=$(sed -n 's/^Z8_CPU_POWER_WATTS=//p' "$settings" | tail -n 1)
+        if [[ -n "$saved" ]]; then set -- "$saved"; fi
+    fi
+    # This checks the level and applies it at once.
+    sudo bash host/cpu-power-limit.sh "$@"
+    sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
+    sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/z8-cpu-power-limit.service
+    if (( $# == 1 )); then
+        sed "s/^Z8_CPU_POWER_WATTS=.*/Z8_CPU_POWER_WATTS=$1/" host/z8-cpu-power.env.example | sudo tee "$settings" > /dev/null
+    elif [[ ! -e "$settings" ]]; then
+        sudo install -m 0644 host/z8-cpu-power.env.example "$settings"
+    fi
+    sudo systemctl daemon-reload
+    # The level is already applied. Restarting the unit would also restart the services that require it.
+    sudo systemctl enable z8-cpu-power-limit.service
+    bash host/cpu-power-limit.sh show
 }
 
 stress_with_ras() {
@@ -227,7 +250,7 @@ run_step() {
             ;;
         t1-power-limit)
             (( $# <= 1 )) || fail 'Pass at most the limit in watts.'
-            sudo bash host/cpu-power-limit.sh "$@"
+            hold_cpu_power "$@"
             ;;
         t1-cpu)
             lscpu
@@ -496,6 +519,8 @@ set +e
 ) 2>&1 | tee -i "$log"
 statuses=("${PIPESTATUS[@]}")
 set -e
+# Repeat the package peaks below the trace output, where they are easy to find.
+grep -E '^Package id [0-9]+: peak |^Stopped the load: ' "$log" || true
 printf "Finished %s: exit %s, logger exit %s\nLog: %s\n" "$step" "${statuses[0]}" "${statuses[1]}" "$log" | tee -ia "$log"
 (( statuses[1] == 0 )) || exit "${statuses[1]}"
 exit "${statuses[0]}"
