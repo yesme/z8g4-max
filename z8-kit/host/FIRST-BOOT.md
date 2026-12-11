@@ -41,7 +41,7 @@
 ### T4 · 加存储，先验裸设备
 
 1. 断电装槽 1 的 P4618，从 SanDisk 上的临时系统启动。验 Gen3 x8 上行、两个 Gen3 x4 下行，且两个独立的约 3.2 TB NVMe 端点都在。过关后再装槽 5 的 D4800X，槽 6 留空。逐端点做固件盘点、SMART 和只读负载。 [P4618 链路](BURN-IN.md#p4618-链路与双控制器) · [NVMe 与 SATA 检查](BURN-IN.md#nvme-健康与-sata-枚举)
-2. 按 **1 → 4 → 7** 块 HC620 分批冷启。SATA0–3（冷库）接原生位，SATA4–6（ZFS）接双光驱位三盘笼，SATA7 接薄光驱。每种配置按 BIOS 手册冷启，核盘和链路。保存 SATA0–6 对应的序列号及 ATA 整盘 by-id，逐盘确认 SATA、4Kn、`host-managed` 和 zone 类型。 [SATA 接线与起转](BIOS.md#先确认系统认盘)
+2. 按 **1 → 4 → 7** 块 HC620 分批冷启。SATA0–3（冷库）接原生位，SATA4–6（ZFS）接双光驱位三盘笼，SATA7 接薄光驱。每种配置按 BIOS 手册冷启，核盘和链路。保存 SATA0–6 对应的序列号及 ATA 整盘 by-id，逐盘确认 SATA、512e、`host-managed` 和 zone 类型。 [SATA 接线与起转](BIOS.md#先确认系统认盘)
 3. 七盘全部稳定后，各发一次 SMART Extended。七块盘各自扫描，保持供电、通风和禁止自动休眠，等最后完成的盘。核每盘最新自检均为 `Completed without error`。此时仍在验裸盘。D4800X 分区、dm-zoned 初始化、建池和 scrub 全在 I4。 [七盘慢扫命令](BURN-IN.md#七块-hc620-并行慢扫)
 4. 保存无坞主机清单和日志。先关机插入 FIT，再从 F9 启动 SanDisk 上的临时系统，抄 **FIT、两个 P4618 端点**的三个唯一 `ID_SERIAL`，抄 D4800X 的整盘 NVMe by-id。按 I1.2 填好 `autoinstall.yaml`，放到 Ventoy 大数据分区的 `z8/`。关机拔下 FIT，后续验机仍从 SanDisk 启动。主机和七盘完成验收后才接坞。 [主机基线](BURN-IN.md#主机基线) · [读取 ID_SERIAL](INSTALL.md#i12-生成安装配置并核身份)
 

@@ -179,7 +179,7 @@ case "$action" in
         disk=${disks[i]}
         cache=${caches[i]}
         if [[ ! -b "$disk" || $(lsblk -dnro ZONED -- "$disk") != host-managed ||
-            $(blockdev --getss "$disk") != 4096 ]] || ! check_partition "$cache" "$cache_bytes"; then
+            $(blockdev --getpbsz "$disk") != 4096 ]] || ! check_partition "$cache" "$cache_bytes"; then
             echo "Invalid HDD/cache pair: $disk $cache" >&2
             exit 1
         fi
