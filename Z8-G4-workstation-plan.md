@@ -105,7 +105,7 @@ HP 的公开 F10 手册未确认 Z8 G4 能让硬盘分批起转，供电按七�
 
 ### HC620 与 D4800X
 
-七块 HC620 保留 Linux 7.0 默认 I/O 调度器。每盘盘头的 524 个 conventional 区照常由 dm-zoned 管理。槽 5 的 D4800X 承接随机写缓冲，普通区有条件可作后台回收目的地。T4 确认 SATA 4Kn、`host-managed` 和 256 MiB 区。I4 通过 SATA by-id 和同卡 GPT 标签识别配对。`dmzadm --format` 只用于首次或明确重建，冷盘 `--seq=96`，ZFS 盘 `--seq=320`，两组 mapper 接受 52,080–52,156 个完整 chunk，冷盘上固定切 52,080 个。 [分区和首次初始化](z8-kit/storage/README.md#2-建-gpt-与初始化-dm-zoned)
+七块 HC620 保留 Linux 7.0 默认 I/O 调度器。每盘盘头的 524 个 conventional 区照常由 dm-zoned 管理。槽 5 的 D4800X 承接随机写缓冲，普通区有条件可作后台回收目的地。T4 确认 SATA 512e、`host-managed` 和 256 MiB 区。I4 通过 SATA by-id 和同卡 GPT 标签识别配对。`dmzadm --format` 只用于首次或明确重建，冷盘 `--seq=96`，ZFS 盘 `--seq=320`，两组 mapper 接受 52,080–52,156 个完整 chunk，冷盘上固定切 52,080 个。 [分区和首次初始化](z8-kit/storage/README.md#2-建-gpt-与初始化-dm-zoned)
 
 - **冷 CAS**。SATA0–3 位于机箱原生盘位，单盘八片，每片约 1.59 TiB。D4800X p1–p4 各 24 GiB，p5 的 848 GiB 裸索引也切 32 个。分片使用稳定的 dm-linear 名称。冷盘临时缺席时按 24 个分片运行，其余冷盘和 ZFS 可继续服务。更换盘只重建该盘的八份索引及 checkpoint。每月 SMART 扩展自检加每日取证，有介质错误证据的盘才做逻辑扫描。
 - **普通数据**。SATA4–6 位于三盘笼，分别配 D4800X p6–p8 的 80 GiB 缓存，组成三盘 RAIDZ1。p9 取尾部约 213.26 GiB 作 special，预计有 2 GiB 内嵌 ZIL。`z8data/other` 使用 `recordsize=1M,special_small_blocks=16K,compression=zstd-3`，`z8data/reserve` 预留初始可用量的 10%。保留 `autotrim=on`、每月 scrub、ARC 1–4 GiB。单 special 所在整卡损坏时从独立备份恢复。 [建池与属性](z8-kit/storage/README.md#3-建-zfs-池与-legacy-mount-数据集)

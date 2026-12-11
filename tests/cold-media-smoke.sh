@@ -25,7 +25,8 @@ cleanup() {
 }
 trap cleanup EXIT
 modprobe dm-zoned
-modprobe scsi_debug add_host=1 dev_size_mb=256 sector_size=4096 zbc=host-managed zone_size_mb=16 zone_nr_conv=1 opts=0
+# Like the HC620 drives in the machine: 512-byte logical sectors on 4096-byte physical ones.
+modprobe scsi_debug add_host=1 dev_size_mb=256 sector_size=512 physblk_exp=3 zbc=host-managed zone_size_mb=16 zone_nr_conv=1 opts=0
 loaded=1
 udevadm settle
 disks=()
@@ -37,9 +38,10 @@ done
 [[ ${#disks[@]} -eq 1 ]]
 disk=${disks[0]}
 [[ $(lsblk -dnro ZONED -- "$disk") == host-managed &&
-    $(blockdev --getsize64 "$disk") == 268435456 && $(blockdev --getss "$disk") == 4096 ]]
+    $(blockdev --getsize64 "$disk") == 268435456 &&
+    $(blockdev --getss "$disk") == 512 && $(blockdev --getpbsz "$disk") == 4096 ]]
 [[ $(<"/sys/class/block/${disk##*/}/queue/chunk_sectors") == 32768 ]]
-lsblk -o NAME,MODEL,SIZE,ZONED,LOG-SEC "$disk"
+lsblk -o NAME,MODEL,SIZE,ZONED,LOG-SEC,PHY-SEC "$disk"
 
 truncate -s 96M "$work/cache"
 loop=$(losetup --find --show "$work/cache")

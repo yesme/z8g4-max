@@ -30,8 +30,10 @@ esac
 MOCK
 cat > "$tmp/bin/blockdev" <<'MOCK'
 #!/usr/bin/env bash
-if [[ "$1" == '--getss' ]]; then
-    if [[ "$2" == */nvme-optane ]]; then echo 512; else echo 4096; fi
+# The HC620 drives here are 512e: 512-byte logical sectors on 4096-byte physical ones.
+if [[ "$1" == '--getss' ]]; then echo 512; exit; fi
+if [[ "$1" == '--getpbsz' ]]; then
+    if [[ -e "$Z8_TEST/small-sectors" ]]; then echo 512; else echo 4096; fi
     exit
 fi
 case "$2" in
@@ -110,6 +112,10 @@ printf '52157\n' > "$tmp/chunks"
 reject check-map 0
 rm -- "$tmp/chunks"
 reject format 6 --replace <<< hc620-6
+# A drive without 4096-byte physical sectors is not an HC620.
+touch "$tmp/small-sectors"
+reject format 0 --create <<< hc620-0
+rm -- "$tmp/small-sectors"
 [[ $(run cold-ready | wc -l) -eq 4 ]]
 run import
 [[ $(grep -c '/dev/mapper/hc620-[456]' "$tmp/import.args") -eq 3 ]]
