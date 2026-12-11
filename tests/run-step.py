@@ -111,16 +111,26 @@ esac
     workload.write_text("""#!/usr/bin/env python3
 from pathlib import Path
 import os
+import signal
 import sys
 from time import sleep
 room = Path(os.environ["Z8_FIXTURE"])
+def wind_down(signum, frame):
+    # A load that takes a moment to end keeps heating meanwhile.
+    (room / "hwmon/hwmon1/temp1_input").write_text(os.environ["Z8_SLOW_STOP"] + "000\\n")
+    sleep(0.5)
+    sys.exit(0)
+if "Z8_SLOW_STOP" in os.environ:
+    signal.signal(signal.SIGTERM, wind_down)
 with (room / "stress.log").open("a") as log:
     print("full", *sys.argv[1:], file=log)
 if "Z8_HOLD" in os.environ:
     (room / "under-load").touch()
     sleep(30)
 if "Z8_HEAT" in os.environ:
-    # The second package heats up while the load runs.
+    # The second package heats up while the load runs, and the first one where the test asks for it.
+    if "Z8_HEAT_FIRST" in os.environ:
+        (room / "hwmon/hwmon0/temp1_input").write_text(os.environ["Z8_HEAT_FIRST"] + "000\\n")
     (room / "hwmon/hwmon1/temp1_input").write_text(os.environ["Z8_HEAT"] + "000\\n")
     sleep(float(os.environ["Z8_HEAT_SECONDS"]))
 else:
@@ -155,21 +165,19 @@ else:
     result = run("t1-power-limit", "205", target=fixture)
     assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
 
-    def packages(*temperatures, high="87000"):
+    def packages(*temperatures):
         for index, temperature in enumerate(temperatures):
             sensor = root / f"hwmon/hwmon{index}"
             sensor.mkdir(parents=True, exist_ok=True)
             (sensor / "temp1_label").write_text(f"Package id {index}\n")
             (sensor / "temp1_input").write_text(f"{temperature}000\n")
             (sensor / "temp1_crit").write_text("93000\n")
-            (sensor / "temp1_max").unlink(missing_ok=True)
-            if high:
-                (sensor / "temp1_max").write_text(high + "\n")
+            (sensor / "temp1_max").write_text("87000\n")
             (sensor / "temp2_label").write_text("Core 0\n")
             (sensor / "temp2_input").write_text("99000\n")
 
-    def cpu_step(*temperatures, high="87000", **extra):
-        packages(*temperatures, high=high)
+    def cpu_step(*temperatures, **extra):
+        packages(*temperatures)
         stress_log.unlink(missing_ok=True)
         env.update(extra)
         try:
@@ -182,7 +190,10 @@ else:
     result, stages = cpu_step(64, 60)
     assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
     assert "--cpu-load" not in stress_log.read_text()
-    assert "Package id 0: peak 64 °C, stop line 87 °C\nPackage id 1: peak 60 °C, stop line 87 °C" in result.stdout
+    # The line is 9 °C below the critical temperature, whatever the sensor's own high threshold says.
+    assert "Package id 0: peak 64 °C, stop line 84 °C\nPackage id 1: peak 60 °C, stop line 84 °C" in result.stdout
+    readings = result.stdout.split("\n[Last package readings in °C, one second apart]\n")[1]
+    assert re.search(r"^Package id 0:( 64){2,}\nPackage id 1:( 60){2,}$", readings, re.M), result.stdout
     assert "\nCore 0: " not in result.stdout and "Stopped the load" not in result.stdout, result.stdout
     limits[1].write_text("240000000\n")
     result, stages = cpu_step(64, 60, Z8_POWER_CHECK="off")
@@ -191,19 +202,25 @@ else:
 
     # A package at its stop line ends a load that would have gone on, and the evidence is still collected.
     started = time.monotonic()
-    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="15")
+    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="15")
     assert result.returncode == 1 and stages == ["full"] and time.monotonic() - started < 10, result.stdout
-    assert "Stopped the load: Package id 1 reached 88 °C, stop line 87 °C" in result.stdout, result.stdout
-    assert "Package id 1: peak 88 °C, stop line 87 °C" in result.stdout
+    assert "Stopped the load: Package id 1 reached 85 °C, stop line 84 °C" in result.stdout, result.stdout
+    assert "Package id 1: peak 85 °C, stop line 84 °C" in result.stdout
+    assert re.search(r"^Package id 1:( 60)* 85", result.stdout, re.M), result.stdout
     assert "RAS --error-count" in result.stdout.split("\n[RAS after stress]\n")[1], result.stdout
     # One degree below the line the load runs to its end.
-    result, stages = cpu_step(64, 60, Z8_HEAT="86", Z8_HEAT_SECONDS="1")
-    assert result.returncode == 0 and "Package id 1: peak 86 °C" in result.stdout, result.stdout
-    # Without a high threshold the line is 6 °C below the critical temperature.
-    result, stages = cpu_step(64, 60, high="", Z8_HEAT="87", Z8_HEAT_SECONDS="15")
-    assert result.returncode == 1 and "Package id 1 reached 87 °C, stop line 87 °C" in result.stdout, result.stdout
+    result, stages = cpu_step(64, 60, Z8_HEAT="83", Z8_HEAT_SECONDS="1")
+    assert result.returncode == 0 and "Package id 1: peak 83 °C" in result.stdout, result.stdout
+    # The round that stops the load records both packages, not only the one listed first.
+    result, stages = cpu_step(64, 60, Z8_HEAT_FIRST="86", Z8_HEAT="90", Z8_HEAT_SECONDS="15")
+    assert result.returncode == 1 and "Stopped the load: Package id 0 reached 86 °C" in result.stdout, result.stdout
+    assert "Package id 0: peak 86 °C" in result.stdout and "Package id 1: peak 90 °C" in result.stdout, result.stdout
+    # Sampling goes on while a stopped load winds down, so the peak is the real one.
+    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="15", Z8_SLOW_STOP="89")
+    assert result.returncode == 1 and "Stopped the load: Package id 1 reached 85 °C" in result.stdout, result.stdout
+    assert "Package id 1: peak 89 °C" in result.stdout, result.stdout
     # The override runs the same load without the watchdog.
-    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="1", Z8_THERMAL_GATE="off")
+    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="1", Z8_THERMAL_GATE="off")
     assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
     assert "Stopped the load" not in result.stdout and "Peak package temperature" not in result.stdout
 
