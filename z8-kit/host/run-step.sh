@@ -36,7 +36,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
 Default logs: ~/z8-burnin/steps. Override the directory with Z8_LOG_DIR.
-The stress steps end their load when a CPU package reaches its stop line (87 °C here). Z8_THERMAL_GATE=off disables that.
+The stress steps end their load when a CPU package reaches its stop line (84 °C here). Z8_THERMAL_GATE=off disables that.
 Z8_POWER_CHECK=off lets a stress step start although the CPU packages may burst above the cooler rating.
 EOF
 }
@@ -59,38 +59,39 @@ ras() {
 }
 
 # One "label<TAB>temperature<TAB>stop line" row per CPU package, in whole degrees Celsius. The stop line
-# is the sensor's high threshold, 87 °C on this machine, or 6 °C below the critical temperature.
+# is 9 °C below the critical temperature: 84 °C on this machine, which freezes at 93 °C.
 package_temperatures() {
-    local label sensor input crit high
+    local label sensor input crit
     for label in /sys/class/hwmon/hwmon*/temp*_label; do
         [[ -r "$label" && $(<"$label") == Package\ id\ * ]] || continue
         sensor=${label%_label}
         read -r input < "${sensor}_input" || continue
         read -r crit < "${sensor}_crit" || continue
         [[ $input =~ ^[0-9]+$ && $crit =~ ^[1-9][0-9]*$ ]] || continue
-        high=''
-        if [[ -r "${sensor}_max" ]]; then read -r high < "${sensor}_max" || high=''; fi
-        [[ $high =~ ^[1-9][0-9]*$ ]] && (( high < crit )) || high=$((crit - 6000))
-        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$((high / 1000))"
+        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$(((crit - 9000) / 1000))"
     done
 }
 
 # This machine freezes when a package reaches its critical temperature; it does not throttle. Sample the
-# packages every two seconds under load and end the load of shell $2 at the stop line. $1 collects the
-# samples, and "$1.stop" the reason.
+# packages every second under load. At the stop line, end the load of shell $2 once, and keep sampling
+# until the caller ends this job, so that the log shows how far the temperature went. $1 collects the
+# samples, and "$1.stop" the reading that ended the load.
 thermal_watchdog() {
-    local samples=$1 parent=$2 label temperature stop pid
+    local samples=$1 parent=$2 readings label temperature stop pid
     set +x
-    while sleep 2; do
+    while sleep 1; do
+        readings=$(package_temperatures)
+        [[ -n "$readings" ]] || continue
+        printf '%s\n' "$readings" >> "$samples"
+        [[ ! -e "$samples.stop" ]] || continue
         while IFS=$'\t' read -r label temperature stop; do
-            printf '%s\t%s\t%s\n' "$label" "$temperature" "$stop" >> "$samples"
             (( temperature >= stop )) || continue
             printf '%s reached %s °C, stop line %s °C' "$label" "$temperature" "$stop" > "$samples.stop"
             for pid in $(pgrep -P "$parent"); do
                 if [[ $pid != "$BASHPID" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
             done
-            return
-        done < <(package_temperatures)
+            break
+        done <<< "$readings"
     done
 }
 
@@ -136,6 +137,13 @@ stress_with_ras() {
         awk -F'\t' '{ if (!($1 in peak) || $2 > peak[$1]) peak[$1] = $2; stop[$1] = $3 }
             END { for (label in peak) printf "%s: peak %s °C, stop line %s °C\n", label, peak[label], stop[label] }' \
             "$samples" | sort
+        # The last minute shows whether the temperature had settled, and how it moved around a stop.
+        printf '\n[Last package readings in °C, one second apart]\n'
+        awk -F'\t' '{ count[$1]++; reading[$1, count[$1]] = $2 }
+            END { for (label in count) {
+                      printf "%s:", label
+                      for (i = count[label] > 60 ? count[label] - 59 : 1; i <= count[label]; i++) printf " %s", reading[label, i]
+                      printf "\n" } }' "$samples" | sort
         if [[ -s "$samples.stop" ]]; then
             printf 'Stopped the load: %s. Check the fan setting, the power limit and the coolers.\n' "$(<"$samples.stop")" >&2
             result=1
