@@ -328,7 +328,7 @@ bash host/run-step.sh t4-nvme-read "${ssds[@]}"
 bash host/run-step.sh t4-hdd-status
 ```
 
-输出末尾的 `[Self-test summary]` 每盘几行：总体健康、自检状态和剩余百分比、5/197/198/199 四项计数、最新一条自检记录、当前温度。四项计数依次是重映射、待处理、不可校正扇区和 SATA CRC 错误，行尾是原始值。完整的 `smartctl -x` 报告在它上面，也在日志里。
+输出末尾的 `[Self-test summary]` 每盘几行：总体健康、自检状态和剩余百分比、5/9/197/198/199 五项属性、最新一条自检记录、当前温度。五项依次是重映射扇区、通电小时数、待处理扇区、不可校正扇区和 SATA CRC 错误，行尾是原始值。完整的 `smartctl -x` 报告在它上面，也在日志里。
 
 确认各盘没有正在运行的自检后发起七盘自检。
 
@@ -339,6 +339,10 @@ bash host/run-step.sh t4-hdd-start
 脚本逐盘发 `smartctl -t long`，每盘回报预计完成时间，磁盘在后台并行扫描。任何一块盘已有自检在跑时，脚本拒绝再次发起，免得误敲这条命令把跑了一半的进度作废。要指定盘时，仍可在两条命令后面给七个整盘 by-id。
 
 等待期间和最后一次分别重跑 `bash host/run-step.sh t4-hdd-status`。SMART 的非零状态也可能来自历史错误，需要读报告。
+
+**判断扫完要看两处。** 状态行从 `Self-test routine in progress` 变成 `completed without error`，并且 `# 1` 这一行是 `Extended offline Completed without error`，它的小时数与同一块盘的 `9 Power_On_Hours` 相近。本机的盘在扫描期间不把正在跑的这一轮写进记录表，`# 1` 显示的仍是以前的记录，没有记录的盘则没有这一行。剩余百分比每 10% 变一次。
+
+**本机 2026-12-11 18:41 发起。** 七块盘都受理了命令，各自报的预计耗时是 1669–1774 分钟，最晚一块预计 12-13 00:15 完成。发起三分钟后的摘要里，看得到的六块盘健康均为 `PASSED`，重映射、待处理、不可校正和 CRC 四项都是 0，温度 26–27 °C，都在扫描中、剩余 90%；第一块盘的摘要没有拍到。这些数字读自现场照片。
 
 测试期间保持供电、通风，关闭自动休眠，避免同时跑 HDD 压测。每盘验最新一条 Extended 为 `Completed without error`，用启动前后日志的通电小时、序号和状态确认是这次结果。关注新增重映射、待处理扇区、不可校正扇区，以及内核 I/O 错误。若新增 SATA CRC 错误或链路 reset，先复核线材、供电与端口；若自检因关机或 reset 中断，处理原因后补跑该盘。smartctl 对这种结局的说明是“被主机的硬复位或软复位打断”。 [smartmontools 源码 `ataprint.cpp`](https://github.com/smartmontools/smartmontools/blob/master/smartmontools/ataprint.cpp)无须在原始 HC620 上跑 `badblocks -w`，这类随机位置写入会遇到主机管理 SMR 的顺序写限制。正式安装的 scrub 校验池内已有数据的 checksum，裸盘慢扫查各盘自身的介质与自检结果。 [OpenZFS scrub](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-scrub.8.html)
 

@@ -250,7 +250,7 @@ hdd_status() {
             /^Self-test execution status/ { held = 1; show("  "); next }
             held && /^[ \t]/ { show("    "); next }
             { held = 0 }
-            /overall-health|^Current Temperature:|^# 1 / || /^ *(5|197|198|199) [A-Z]/ { show("  ") }
+            /overall-health|^Current Temperature:|^# 1 / || /^ *(5|9|197|198|199) [A-Z]/ { show("  ") }
         ' <<< "$report")$'\n'
     done
     printf '\n[Self-test summary]\n%s' "$summary"
