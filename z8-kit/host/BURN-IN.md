@@ -156,12 +156,19 @@ bash host/run-step.sh t1-avx
 2. 先把 Memtest86+ 放到 Ventoy 盘上，做法见本节末尾；本机的 Ventoy 盘原先没有这份镜像。F9 选 Ventoy UEFI，在菜单选 `memtest86+x64.iso`，问启动方式时选 `Boot in normal mode`。选完整地址范围和默认测试集，Rowhammer 保持关闭。进 Memtest86+ 之前先按本节末尾的说明在 F10 关掉 Turbo。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
 3. 回 SanDisk 上的临时 Xubuntu，按下面顺序核容量、开温度采样、跑 Linux 压测。日志都留在 `~/z8-burnin`。
 
-**Memtest86+ 期间关掉 Turbo。** 2026-12-01 定下，依据是 Memtest86+ 的文档、源码和维护者的实测，本机的结果待记录。
+**Memtest86+ 期间关掉 Turbo。** 2026-12-01 定下，依据是 Memtest86+ 的文档、源码和维护者的实测。
+
+**本机 2026-12-11 这一轮通过。** 4 个完整 pass，0 错误，Rowhammer 关闭。界面显示 2494 MHz，温度 56/79 °C。这是现场回报的结果。风扇最低转速是 30，没有按下面的建议调到 100；总用时 4 小时 17 分钟。
+
+- **界面上的温度是“当前/最高”，读的只是一个核。** 源码读的是运行界面那个核的 `IA32_THERM_STATUS`，在 CPU0 上；CPU1 不显示。这一轮最高 79 °C，超过了下面的 75 °C 观察线，没有死机。风扇同为 30 时，165 W 的 `t1-cpu` 是 CPU0 79 °C、CPU1 81 °C，所以关掉 Turbo 的 Memtest86+ 发热与 165 W 那一档相当或略高。CPU1 估计在 81 °C 上下，没有读数。 [显示当前和最高](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/display.c#L488-L507) · [读取的寄存器](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/system/x86/temperature.c#L97-L104)
+- **测试选择菜单里的 `Add all tests` 会把 Rowhammer 一起打开。** 它启用全部测试项，包括默认关闭的第 11 项。这一轮先误开了，随后在 `Test Selection` 里用 F2 去掉 11，测试从头重跑。Rowhammer 报的错不代表内存有缺陷，耗时又随容量增长，常规拷机不开。 [菜单](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L570-L579) · [第 11 项的说明](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md#test-11--rowhammer)
+
+下面是定下这个做法时的依据和操作。
 
 - **它是全核负载。** 默认开多核、并行模式，每个物理核各测一段内存；HT 伙伴线程默认不用。本机就是 52 个核同时在跑。只有个别测试项用单核，那时等待的核默认会被挂起。 [默认行为](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md) · [等待的核默认挂起](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L115)
 - **功耗不低。** 维护者在双路 Xeon E5-2667 v4 的 DL380 Gen9 上量到全部 16 核时整机平均约 260 W、峰值 280 W；四路的 R820 空闲约 120 W，长跑时 600 W 以上。没有 8269CY 或 Z8 G4 的数据。 [维护者的测量](https://github.com/memtest86plus/memtest86plus/discussions/12)
 - **本机的保护在这里都没有。** 165 W 的功耗上限和到 84 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
-- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
+- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧；T3 混插 PMem 之后的那 1 个 pass 机箱里更热，尤其要调高。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
 - **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 84 °C 低，是给“显示的可能是 CPU0”留出余量。
 - **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
 
@@ -171,7 +178,7 @@ bash host/run-step.sh t1-avx
 sudo apt install memtest86+
 ```
 
-然后用文件管理器打开 `/usr/lib/memtest86+/`，把 `memtest86+x64.iso` 拷到 Ventoy 盘的根目录，再在侧栏右键这块盘选“弹出”，让数据写完。2026-12-11 核对过 Ubuntu 26.04 的包里有这个文件；从 Ventoy 启动它的结果待记录。 [Ubuntu 26.04 `memtest86+` 的文件列表](https://packages.ubuntu.com/resolute/amd64/memtest86+/filelist) · [Ventoy 支持的镜像](https://github.com/ventoy/Ventoy)
+然后用文件管理器打开 `/usr/lib/memtest86+/`，把 `memtest86+x64.iso` 拷到 Ventoy 盘的根目录，再在侧栏右键这块盘选“弹出”，让数据写完。2026-12-11 核对过 Ubuntu 26.04 的包里有这个文件，当天从 Ventoy 启动成功并跑完上面那一轮。 [Ubuntu 26.04 `memtest86+` 的文件列表](https://packages.ubuntu.com/resolute/amd64/memtest86+/filelist) · [Ventoy 支持的镜像](https://github.com/ventoy/Ventoy)
 
 ### 开跑前核容量和 NUMA
 
