@@ -91,7 +91,7 @@ bash host/run-step.sh t1-power-limit
 | 50 | — | 噪音仍不能接受，没有采用 |
 | 30 | 165 W | `t1-cpu` 运行中读数平稳，CPU0 79 °C、CPU1 81 °C |
 
-- **定为风扇 30、165 W。** 这是现场回报的结果；这一轮的退出码和峰值没有记下来。CPU1 离死机约 12 °C。170 W 估计会到 83–84 °C，踩在拷机的停止线上。
+- **定为风扇 30、165 W。** 这是现场回报的结果；这一轮的退出码和峰值没有记下来。CPU1 离死机约 12 °C。170 W 估计会到 83–84 °C。
 - **固件的风扇调速不跟 CPU 温度。** 风扇全速时 CPU0 只有 72 °C 上下，最低转速 20 时 5 分钟就到 91 °C；最低转速 30、CPU1 到 81 °C 时风扇也没有明显变响。最低转速这一项决定了实际的散热能力。`Performance Control` 已经是最高的 `High Performance Mode`，BIOS 是最新的 v03.00，没有别的选项可调。
 - **Linux 控制不了风扇。** `hp-wmi` 驱动只给出 `pwm1_enable` 一个开关，写 `0` 请求全速时 BIOS 拒绝，返回 Invalid argument。另一个驱动 `hp-wmi-sensors` 只读。 [Linux 7.0 `hp-wmi.c`](https://github.com/torvalds/linux/blob/v7.0/drivers/platform/x86/hp/hp-wmi.c#L2351-L2383) · [`hp-wmi-sensors`](https://docs.kernel.org/hwmon/hp-wmi-sensors.html)
 - **CPU 温度跟着进风温度走。** 室温每高 1 °C，CPU1 大约也高 1 °C。按此推算，室温 30 °C 时这一档会到 89 °C 上下，离死机只剩 4 °C。
@@ -106,7 +106,7 @@ watch -n 2 "sensors | grep Package"
 stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 ```
 
-任何一路到 84 °C 就按 Ctrl+C。一分钟内顶到上限，或者两路相差超过 10 °C，都先停下来处理散热：查该路散热器的风扇和风扇线，再拆下散热器看硅脂是否涂匀、保护膜是否撕掉，按标签顺序重新拧紧四颗螺丝。本机首次满载时一路在一分钟内到 93 °C、另一路 75 °C，此前的 30 分钟压测也在几分钟内卡死。当时归因于硅脂，两个散热器重涂后问题仍在，实际原因是上面的功耗突发和风扇策略。CPU1 比 CPU0 高约 10 °C 属于正常。60 秒正常后把时间加到 5 分钟、15 分钟，再跑下面的完整一轮。
+任何一路到 87 °C 就按 Ctrl+C。一分钟内顶到上限，或者两路相差超过 10 °C，都先停下来处理散热：查该路散热器的风扇和风扇线，再拆下散热器看硅脂是否涂匀、保护膜是否撕掉，按标签顺序重新拧紧四颗螺丝。本机首次满载时一路在一分钟内到 93 °C、另一路 75 °C，此前的 30 分钟压测也在几分钟内卡死。当时归因于硅脂，两个散热器重涂后问题仍在，实际原因是上面的功耗突发和风扇策略。CPU1 比 CPU0 高约 10 °C 属于正常。60 秒正常后把时间加到 5 分钟、15 分钟，再跑下面的完整一轮。
 
 重启进 SanDisk 临时系统后运行下列检查。
 
@@ -114,7 +114,7 @@ stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 bash host/run-step.sh t1-cpu
 ```
 
-这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 9 °C，本机是 84 °C。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数，峰值还会在屏幕最后的 `Finished` 一行上方再打一遍。原先的停止线是 87 °C、每 2 秒采样一次，风扇最低转速 20 的那一次读到 91–92 °C 才停下，离死机只差 1–2 °C，所以收紧。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 2 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
+这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 6 °C，本机是 87 °C，和传感器的 high 相同。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数，峰值还会在屏幕最后的 `Finished` 一行上方再打一遍。风扇最低转速 20 的那一次，脚本按 87 °C 的线、每 2 秒采样，现场读到 91–92 °C 才停下，原因没有查清。此后采样改为每秒，并一度把线收紧到 84 °C；2026-12-11 现场决定改回 87 °C，因为风扇 30、165 W 时 CPU1 平时就在 81 °C 上下，84 °C 容易误停。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 2 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
 
 保留 `matrixprod` 作为通用负载，再单独跑 30 分钟 **AVX-512 VNNI**。Xubuntu 26.04 的 stress-ng 0.20.01 提供 `vpdpbusd512` intrinsic。8269CY 启动后应枚举 Linux 标志 `avx512f` 和 `avx512_vnni`。先跑 5 秒确认确有 bogo ops 且压力项通过，再跑双路全核。 [Ubuntu stress-ng VNNI 参数](https://manpages.ubuntu.com/manpages/resolute/man1/stress-ng.1.html) · [Cascade Lake AVX 频率实测](https://www.nas.nasa.gov/hecc/support/kb/cascade-lake-processors_579.html)
 
@@ -167,9 +167,9 @@ bash host/run-step.sh t1-avx
 
 - **它是全核负载。** 默认开多核、并行模式，每个物理核各测一段内存；HT 伙伴线程默认不用。本机就是 52 个核同时在跑。只有个别测试项用单核，那时等待的核默认会被挂起。 [默认行为](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md) · [等待的核默认挂起](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L115)
 - **功耗不低。** 维护者在双路 Xeon E5-2667 v4 的 DL380 Gen9 上量到全部 16 核时整机平均约 260 W、峰值 280 W；四路的 R820 空闲约 120 W，长跑时 600 W 以上。没有 8269CY 或 Z8 G4 的数据。 [维护者的测量](https://github.com/memtest86plus/memtest86plus/discussions/12)
-- **本机的保护在这里都没有。** 165 W 的功耗上限和到 84 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
+- **本机的保护在这里都没有。** 165 W 的功耗上限和到 87 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
 - **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧；T3 混插 PMem 之后的那 1 个 pass 机箱里更热，尤其要调高。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
-- **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 84 °C 低，是给“显示的可能是 CPU0”留出余量。
+- **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 87 °C 低，是给“显示的可能是 CPU0”留出余量。
 - **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
 
 **把 Memtest86+ 放到 Ventoy 盘上。** Ubuntu 的 `memtest86+` 包自带一份可启动的 ISO，不用另外下载。在 SanDisk 上的临时系统里装包，Ventoy 盘保持插着：
@@ -209,7 +209,7 @@ bash host/run-step.sh t2-memory
 bash host/run-step.sh t2-temperature
 ```
 
-从开跑开始盯温度，读数趋稳后定时查看。**任一路 `PkgTmp` 到 `crit − 5°C`、总览行出现 `CoreThr > 0`、DIMM 出现高温告警、风扇停转或系统报过热，立即到压测终端按 Ctrl+C。** `t2-ddr4` 自己会在任一路到 84 °C 时结束负载；节流计数、DIMM 告警和风扇仍要靠人看。停负载后保留采样到温度回落，保存日志和 BIOS Event Log。检查散热器安装、风扇和风道，复测前先归档这一轮日志，再用相同 144 GiB 配置重跑。 [Intel 硬件热保护与 Linux 计数](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html)
+从开跑开始盯温度，读数趋稳后定时查看。**任一路 `PkgTmp` 到 `crit − 5°C`、总览行出现 `CoreThr > 0`、DIMM 出现高温告警、风扇停转或系统报过热，立即到压测终端按 Ctrl+C。** `t2-ddr4` 自己会在任一路到 87 °C 时结束负载；节流计数、DIMM 告警和风扇仍要靠人看。停负载后保留采样到温度回落，保存日志和 BIOS Event Log。检查散热器安装、风扇和风道，复测前先归档这一轮日志，再用相同 144 GiB 配置重跑。 [Intel 硬件热保护与 Linux 计数](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html)
 
 ### 跑满 144 GiB、2 小时
 
