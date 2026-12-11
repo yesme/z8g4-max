@@ -320,22 +320,27 @@ bash host/run-step.sh t4-nvme-read "${ssds[@]}"
 
 等七盘冷启和风道确认后，给每块盘发一次 **SMART Extended Self-test**。命令很快返回，扫描由各盘固件独立运行。按七盘中最晚完成的一块安排时间。每盘先看 `smartctl -c` 的 Extended self-test polling time，实际启动后以工具回报的预计完成时间为准。先预留一晚到一天以上。作为量级参考，14 TB 若由主机以 150–200 MB/s 顺序读完，约需 19–26 小时；WD 给这款 14 TB 的最大持续速率为 233 MB/s。主机全盘读的估时和固件自检的 ETA 用各自的口径。 [smartctl 手册](https://manpages.ubuntu.com/manpages/resolute/man8/smartctl.8.html) · [WD HC620 规格表](https://documents.westerndigital.com/content/dam/doc-library/en_us/assets/public/western-digital/product/data-center-drives/ultrastar-dc-hc600-series/data-sheet-ultrastar-dc-hc620.pdf)
 
-先用本机已核对的七个整盘 by-id 替换数组中的示例，然后留存一份启动前 SMART。
+**慢扫可以排到 T3 之前。** 它只要求七块盘装好并认齐，用不到 PMem、P4618 和 D4800X。想占用一段无人值守的时间时，T2 的 Memtest86+ 通过后就可以装盘、发起自检，扫描期间在同一个系统里跑 `t2-ddr4`。代价是扫描期间不能关机、重启或休眠，T3 和 NVMe 的步骤都要重启，等七盘全部扫完再做。
+
+两条命令都不用带参数。脚本自己找出全部 14 TB、`host-managed` 的 SATA 整盘，正好七块才继续；数目不对时列出已找到的盘并停下。先留存一份启动前 SMART。
 
 ```bash
-hdds=(/dev/disk/by-id/ata-REPLACE_SATA{0..6})
-bash host/run-step.sh t4-hdd-status "${hdds[@]}"
+bash host/run-step.sh t4-hdd-status
 ```
 
-确认各盘没有正在运行的自检后，用同一终端发起七盘自检。脚本核对设备均为不同的 14 TB host-managed 整盘，随后发 `smartctl -t long`，磁盘在后台并行扫描。
+输出末尾的 `[Self-test summary]` 每盘几行：总体健康、自检状态和剩余百分比、5/197/198/199 四项计数、最新一条自检记录、当前温度。四项计数依次是重映射、待处理、不可校正扇区和 SATA CRC 错误，行尾是原始值。完整的 `smartctl -x` 报告在它上面，也在日志里。
+
+确认各盘没有正在运行的自检后发起七盘自检。
 
 ```bash
-bash host/run-step.sh t4-hdd-start "${hdds[@]}"
+bash host/run-step.sh t4-hdd-start
 ```
 
-等待期间和最后一次分别重跑 `bash host/run-step.sh t4-hdd-status "${hdds[@]}"`。状态脚本逐盘采健康、温度、自检记录，SMART 的非零状态也可能来自历史错误，需要读报告。
+脚本逐盘发 `smartctl -t long`，每盘回报预计完成时间，磁盘在后台并行扫描。任何一块盘已有自检在跑时，脚本拒绝再次发起，免得误敲这条命令把跑了一半的进度作废。要指定盘时，仍可在两条命令后面给七个整盘 by-id。
 
-测试期间保持供电、通风，关闭自动休眠，避免同时跑 HDD 压测。每盘验最新一条 Extended 为 `Completed without error`，用启动前后日志的通电小时、序号和状态确认是这次结果。关注新增重映射、待处理扇区、不可校正扇区，以及内核 I/O 错误。若新增 SATA CRC 错误或链路 reset，先复核线材、供电与端口；若自检因关机或 reset 中断，处理原因后补跑该盘。无须在原始 HC620 上跑 `badblocks -w`，这类随机位置写入会遇到主机管理 SMR 的顺序写限制。正式安装的 scrub 校验池内已有数据的 checksum，裸盘慢扫查各盘自身的介质与自检结果。 [OpenZFS scrub](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-scrub.8.html)
+等待期间和最后一次分别重跑 `bash host/run-step.sh t4-hdd-status`。SMART 的非零状态也可能来自历史错误，需要读报告。
+
+测试期间保持供电、通风，关闭自动休眠，避免同时跑 HDD 压测。每盘验最新一条 Extended 为 `Completed without error`，用启动前后日志的通电小时、序号和状态确认是这次结果。关注新增重映射、待处理扇区、不可校正扇区，以及内核 I/O 错误。若新增 SATA CRC 错误或链路 reset，先复核线材、供电与端口；若自检因关机或 reset 中断，处理原因后补跑该盘。smartctl 对这种结局的说明是“被主机的硬复位或软复位打断”。 [smartmontools 源码 `ataprint.cpp`](https://github.com/smartmontools/smartmontools/blob/master/smartmontools/ataprint.cpp)无须在原始 HC620 上跑 `badblocks -w`，这类随机位置写入会遇到主机管理 SMR 的顺序写限制。正式安装的 scrub 校验池内已有数据的 checksum，裸盘慢扫查各盘自身的介质与自检结果。 [OpenZFS scrub](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-scrub.8.html)
 
 ### 主机基线
 

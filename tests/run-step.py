@@ -86,6 +86,84 @@ esac
     result = run("t4-nvme-read", str(disks[0]), str(disks[0]), str(disks[2]), target=fixture)
     assert result.returncode == 2 and "Duplicate disk" in result.stdout
 
+    # The drive steps find the seven host-managed drives themselves and leave every other SATA device alone.
+    drives = [diskdir / f"ata-HC620-{number}" for number in range(7)]
+    for drive in [*drives, diskdir / "ata-HC620-0-part1", diskdir / "ata-SanDisk-boot"]:
+        drive.touch()
+    (diskdir / "ata-HC620-6-alias").symlink_to(drives[6])
+    stub(fake_bin / "lsblk", """
+case "$*" in
+    "-dnro TYPE -- "*) if [[ "$*" == *-part* ]]; then echo part; else echo disk; fi ;;
+    "-bdnro SIZE,ZONED -- "*)
+        if [[ "$*" == *HC620* ]]; then echo '14000519643136 host-managed'; else echo '512110190592 none'; fi ;;
+    "-d -o NAME,MODEL,SERIAL,SIZE,ZONED "*) echo drive-table ;;
+    *) exit 2 ;;
+esac
+""")
+    stub(fake_bin / "smartctl", """
+case "$1" in
+    -x) cat "$Z8_FIXTURE/smart-report"; exit "${Z8_SMART_STATUS:-0}" ;;
+    -c) cat "$Z8_FIXTURE/smart-capabilities" ;;
+    -t) printf '%s\\n' "$*" >> "$Z8_FIXTURE/smartctl.log" ;;
+    *) exit 2 ;;
+esac
+""")
+    idle = "Self-test execution status:      (   0)\tThe previous self-test routine completed\n\t\t\t\t\twithout error.\n"
+    busy = "Self-test execution status:      ( 249)\tSelf-test routine in progress...\n\t\t\t\t\t90% of test remaining.\n"
+    (root / "smart-capabilities").write_text(idle)
+    (root / "smart-report").write_text(
+        "SMART overall-health self-assessment test result: PASSED\n\n"
+        "Offline data collection status:  (0x82)\tOffline data collection activity\n\t\t\t\t\twas completed without error.\n"
+        + busy +
+        "Total time to complete Offline \ndata collection: \t\t(  101) seconds.\n"
+        "  1 Raw_Read_Error_Rate     PO-R--   100   100   016    -    0\n"
+        "  5 Reallocated_Sector_Ct   PO--CK   100   100   005    -    0\n"
+        "197 Current_Pending_Sector  -O---K   100   100   000    -    0\n"
+        "198 Offline_Uncorrectable   ---R--   100   100   000    -    0\n"
+        "199 UDMA_CRC_Error_Count    -O-R--   200   200   000    -    0\n"
+        "# 1  Extended offline    Self-test routine in progress 90%      1234         -\n"
+        "# 2  Short offline       Completed without error       00%      1200         -\n"
+        "Current Temperature:                    38 Celsius\n")
+    result = run("t4-hdd-start", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    started = (root / "smartctl.log").read_text().splitlines()
+    assert started == [f"-t long {drive}" for drive in drives], started
+    # A second start would end the running tests, so it is refused.
+    (root / "smart-capabilities").write_text(busy)
+    result = run("t4-hdd-start", target=fixture)
+    assert result.returncode == 2 and "already running" in result.stdout, result.stdout
+    assert (root / "smartctl.log").read_text().splitlines() == started
+    result = run("t4-hdd-status", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = result.stdout.split("[Self-test summary]\n")[1]
+    assert summary.startswith("""ata-HC620-0
+  SMART overall-health self-assessment test result: PASSED
+  Self-test execution status: ( 249) Self-test routine in progress...
+    90% of test remaining.
+  5 Reallocated_Sector_Ct PO--CK 100 100 005 - 0
+  197 Current_Pending_Sector -O---K 100 100 000 - 0
+  198 Offline_Uncorrectable ---R-- 100 100 000 - 0
+  199 UDMA_CRC_Error_Count -O-R-- 200 200 000 - 0
+  # 1 Extended offline Self-test routine in progress 90% 1234 -
+  Current Temperature: 38 Celsius
+ata-HC620-1
+"""), summary
+    assert summary.count("90% of test remaining.") == 7 and "Raw_Read_Error_Rate" not in summary
+    assert "alias" not in summary and "SanDisk" not in summary and "part1" not in summary
+    env["Z8_SMART_STATUS"] = "64"
+    result = run("t4-hdd-status", target=fixture)
+    del env["Z8_SMART_STATUS"]
+    assert result.returncode == 1 and result.stdout.count("  smartctl status: 64 (bitmask)") == 7, result.stdout
+    result = run("t4-hdd-status", *map(str, drives), target=fixture)
+    assert result.returncode == 0 and result.stdout.count("\nata-HC620-") == 7, result.stdout
+    result = run("t4-hdd-status", *map(str, drives[:6]), target=fixture)
+    assert result.returncode == 2 and "Supply the seven SATA by-ids" in result.stdout
+    drives[3].unlink()
+    (root / "smart-capabilities").write_text(idle)
+    result = run("t4-hdd-start", target=fixture)
+    assert result.returncode == 2 and "Found 6 host-managed 14 TB SATA drives" in result.stdout, result.stdout
+    assert (root / "smartctl.log").read_text().splitlines() == started
+
     net = root / "net"
     nic = net / "enp1s0"
     (nic / "device").mkdir(parents=True)
