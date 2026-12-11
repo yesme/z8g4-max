@@ -60,7 +60,7 @@ bash host/run-step.sh t1-cpu-prepare
 - **默认的风扇策略跟不上。** 约 200 W 时 CPU0 是 79 °C，CPU1 是 92 °C。
 - **`--cpu-load 50` 不是半功耗。** 所有核都醒着，睿频把空出的预算用掉，实测每路 192–202 W。
 
-所以先做两处设置。F10 里把 `Advanced → Built-In Device Options → Increase Idle Fan Speed (%)` 设为 100。进系统后从 `z8-kit` 根运行下面的命令，把两路的长时和短时上限都设为 190 W，两项相等就不再有突发。
+所以先做两处设置。F10 里把 `Advanced → Built-In Device Options → Increase Idle Fan Speed (%)` 设为 30。进系统后从 `z8-kit` 根运行下面的命令，把两路的长时和短时上限都设为 165 W，两项相等就不再有突发。这一组是 2026-12-11 按噪音定下的，此前用的是 100 和 190 W，两次的实测都在下面。
 
 ```bash
 bash host/run-step.sh t1-power-limit
@@ -79,11 +79,22 @@ bash host/run-step.sh t1-power-limit
 | 190 W | — | 最高 79 °C | `t1-avx`，20 多分钟 |
 
 - **T1 的两轮 30 分钟都通过。** `t1-cpu` 在 205 W 档、`t1-avx` 在 190 W 档，退出码都是 0，压测前后的硬件错误记录没有新增。这是现场回报的结果，日志留在 SanDisk。
-- **定为 190 W。** 风扇已经全速，没有别的余量。205 W 这一档长跑到 88 °C，离死机只差 5 °C。
-- **风扇最低转速 20 不够。** 2026-12-11 在 190 W 档把它从 100 改成 20，`t1-cpu` 约 5 分钟就被自动停止，现场读到 CPU0 91 °C、CPU1 92 °C。风扇全速时 CPU0 只有 72 °C 上下，可见固件自己的调速在这个负载下跟不上，最低转速这一项决定了实际的散热能力。50 这一档还没有测。
+- **当时定为 190 W。** 风扇已经全速，没有别的余量。205 W 这一档长跑到 88 °C，离死机只差 5 °C。
 - **实际功耗比设置低十几瓦**，两路还不一样。原因没有查清。判断看温度，不看功耗读数。
 - **热透之后比短测高约 2 °C**，设置每降 5 W，CPU1 约低 2 °C。
-- **CPU 温度跟着进风温度走。** 室温每高 1 °C，CPU1 大约也高 1 °C。按此推算，室温 30 °C 时 190 W 这一档会到 87 °C 上下。
+
+**2026-12-11 改为风扇最低转速 30、165 W。** 风扇全速的噪音无法长期接受，按噪音重新选了一组。
+
+| 风扇最低转速 | 两项上限的设置 | 结果 |
+|---|---|---|
+| 20 | 190 W | `t1-cpu` 约 5 分钟被自动停止，现场读到 CPU0 91 °C、CPU1 92 °C |
+| 50 | — | 噪音仍不能接受，没有采用 |
+| 30 | 165 W | `t1-cpu` 运行中读数平稳，CPU0 79 °C、CPU1 81 °C |
+
+- **定为风扇 30、165 W。** 这是现场回报的结果；这一轮的退出码和峰值没有记下来。CPU1 离死机约 12 °C。170 W 估计会到 83–84 °C，踩在拷机的停止线上。
+- **固件的风扇调速不跟 CPU 温度。** 风扇全速时 CPU0 只有 72 °C 上下，最低转速 20 时 5 分钟就到 91 °C；最低转速 30、CPU1 到 81 °C 时风扇也没有明显变响。最低转速这一项决定了实际的散热能力。`Performance Control` 已经是最高的 `High Performance Mode`，BIOS 是最新的 v03.00，没有别的选项可调。
+- **Linux 控制不了风扇。** `hp-wmi` 驱动只给出 `pwm1_enable` 一个开关，写 `0` 请求全速时 BIOS 拒绝，返回 Invalid argument。另一个驱动 `hp-wmi-sensors` 只读。 [Linux 7.0 `hp-wmi.c`](https://github.com/torvalds/linux/blob/v7.0/drivers/platform/x86/hp/hp-wmi.c#L2351-L2383) · [`hp-wmi-sensors`](https://docs.kernel.org/hwmon/hp-wmi-sensors.html)
+- **CPU 温度跟着进风温度走。** 室温每高 1 °C，CPU1 大约也高 1 °C。按此推算，室温 30 °C 时这一档会到 89 °C 上下，离死机只剩 4 °C。
 - **T3 装完 PMem 之后、入夏之前各重新量一次**，届时可能要再降。
 
 `t1-cpu`、`t1-avx` 和 `t2-ddr4` 开跑前会检查这个上限，没设就拒绝运行。这个单元只对装了它的那个系统生效。T1–T5 用的 SanDisk 临时系统已在 2026-11-30 装好；正式系统在 Samsung FIT 引导的另一块盘上，I1 首启后要[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。 [Linux 功耗上限接口](https://docs.kernel.org/power/powercap/powercap.html)
@@ -149,8 +160,8 @@ bash host/run-step.sh t1-avx
 
 - **它是全核负载。** 默认开多核、并行模式，每个物理核各测一段内存；HT 伙伴线程默认不用。本机就是 52 个核同时在跑。只有个别测试项用单核，那时等待的核默认会被挂起。 [默认行为](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md) · [等待的核默认挂起](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L115)
 - **功耗不低。** 维护者在双路 Xeon E5-2667 v4 的 DL380 Gen9 上量到全部 16 核时整机平均约 260 W、峰值 280 W；四路的 R820 空闲约 120 W，长跑时 600 W 以上。没有 8269CY 或 Z8 G4 的数据。 [维护者的测量](https://github.com/memtest86plus/memtest86plus/discussions/12)
-- **本机的三样保护在这里都没有。** 190 W 的功耗上限和到 84 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
-- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。四个 pass 跑完后改回 Enable，再回 Linux。内存测试主要受内存速度限制，关掉后不会慢多少。
+- **本机的保护在这里都没有。** 165 W 的功耗上限和到 84 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
+- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
 - **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 84 °C 低，是给“显示的可能是 CPU0”留出余量。
 - **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
 

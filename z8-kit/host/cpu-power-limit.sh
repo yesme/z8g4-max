@@ -6,7 +6,7 @@ export LC_ALL=C
 
 root=/sys/class/powercap
 rating=205
-default=${Z8_CPU_POWER_WATTS:-190}
+default=${Z8_CPU_POWER_WATTS:-165}
 
 usage() {
     cat >&2 <<EOF

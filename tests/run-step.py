@@ -175,24 +175,24 @@ else:
     assert not saved.exists() and not installed.exists() and not services.exists()
     # Without a level and without a saved one, the kit default applies and is saved.
     result = run("t1-power-limit", target=fixture)
-    assert result.returncode == 0 and "package-1: long-term 190.0 W over 32.0 s, short-term 190.0 W" in result.stdout
-    assert {limit.read_text() for limit in limits} == {"190000000\n"}
-    assert saved.read_text() == example and level() == ["Z8_CPU_POWER_WATTS=190"]
+    assert result.returncode == 0 and "package-1: long-term 165.0 W over 32.0 s, short-term 165.0 W" in result.stdout
+    assert {limit.read_text() for limit in limits} == {"165000000\n"}
+    assert saved.read_text() == example and level() == ["Z8_CPU_POWER_WATTS=165"]
     assert installed.read_text() == (fixture_host / "cpu-power-limit.sh").read_text() and os.access(installed, os.X_OK)
     assert (root / "etc/systemd/system" / unit.name).read_text() == unit.read_text()
     # The unit is enabled for the next boot and never restarted: a restart would reach the services requiring it.
     assert services.read_text().splitlines()[-2:] == ["daemon-reload", f"enable {unit.name}"], services.read_text()
-    result = run("t1-power-limit", "165", target=fixture)
-    assert result.returncode == 0 and "package-0: long-term 165.0 W over 32.0 s, short-term 165.0 W" in result.stdout
-    assert {limit.read_text() for limit in limits} == {"165000000\n"} and level() == ["Z8_CPU_POWER_WATTS=165"]
+    result = run("t1-power-limit", "175", target=fixture)
+    assert result.returncode == 0 and "package-0: long-term 175.0 W over 32.0 s, short-term 175.0 W" in result.stdout
+    assert {limit.read_text() for limit in limits} == {"175000000\n"} and level() == ["Z8_CPU_POWER_WATTS=175"]
     # After a boot the firmware is back at its default; without a level the saved one returns, not the kit default.
     limits[0].write_text("205000000\n")
     limits[1].write_text("266500000\n")
     result = run("t1-power-limit", target=fixture)
-    assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"165000000\n"}, result.stdout
-    assert level() == ["Z8_CPU_POWER_WATTS=165"]
+    assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"175000000\n"}, result.stdout
+    assert level() == ["Z8_CPU_POWER_WATTS=175"]
     # A refused level changes nothing that is saved.
-    assert run("t1-power-limit", "240", target=fixture).returncode == 2 and level() == ["Z8_CPU_POWER_WATTS=165"]
+    assert run("t1-power-limit", "240", target=fixture).returncode == 2 and level() == ["Z8_CPU_POWER_WATTS=175"]
     result = run("t1-power-limit", "205", target=fixture)
     assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
 
