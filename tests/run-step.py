@@ -23,7 +23,7 @@ with TemporaryDirectory() as directory:
     env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": str(root),
            "Z8_LOG_DIR": str(logs), "Z8_FIXTURE": str(root)}
     stub(fake_bin / "sudo", 'exec "$@"')
-    stub(fake_bin / "systemctl", ":")
+    stub(fake_bin / "systemctl", 'echo "$*" >> "$Z8_FIXTURE/systemctl.log"')
     stub(fake_bin / "numactl", ":")
     stub(fake_bin / "ras-mc-ctl", 'printf "RAS %s\\n" "$1"')
     stub(fake_bin / "journalctl", "echo kernel-capture")
@@ -68,7 +68,10 @@ esac
     diskdir = root / "dev/disk/by-id"
     diskdir.mkdir(parents=True)
     fixture.write_text(script.read_text().replace("/dev/disk/by-id/", f"{diskdir}/").replace(" -b ", " -f ")
-                       .replace("/sys/class/hwmon/", f"{root}/hwmon/"))
+                       .replace("/sys/class/hwmon/", f"{root}/hwmon/")
+                       .replace("/etc/z8-cpu-power.env", f"{root}/etc/z8-cpu-power.env")
+                       .replace("/etc/systemd/system/", f"{root}/etc/systemd/system/")
+                       .replace("/usr/local/libexec/", f"{root}/libexec/"))
     disks = [diskdir / f"nvme-{name}" for name in ("P4618-a", "P4618-b", "D4800X")]
     for disk in disks:
         disk.touch()
@@ -156,12 +159,40 @@ else:
     result = run("t1-cpu", target=fixture)
     assert result.returncode == 1 and not stress_log.exists(), result.stdout + result.stderr
     assert "package-1 may draw 266.5 W in bursts" in result.stdout and "t1-power-limit" in result.stdout, result.stdout
+    # One command applies the level and keeps it after a reboot: the script, the boot unit and the saved level.
+    (fixture_host / "systemd").mkdir()
+    unit = script.with_name("systemd") / "z8-cpu-power-limit.service"
+    (fixture_host / "systemd" / unit.name).write_text(unit.read_text())
+    example = script.with_name("z8-cpu-power.env.example").read_text()
+    (fixture_host / "z8-cpu-power.env.example").write_text(example)
+    (root / "etc/systemd/system").mkdir(parents=True)
+    saved, installed = root / "etc/z8-cpu-power.env", root / "libexec/z8-cpu-power-limit"
+    services = root / "systemctl.log"
+    level = lambda: [line for line in saved.read_text().splitlines() if not line.startswith("#")]
     assert run("t1-power-limit", "240", target=fixture).returncode == 2
     assert run("t1-power-limit", "195", "205", target=fixture).returncode == 2
     assert {limit.read_text() for limit in limits} == {"205000000\n", "266500000\n"}
+    assert not saved.exists() and not installed.exists() and not services.exists()
+    # Without a level and without a saved one, the kit default applies and is saved.
     result = run("t1-power-limit", target=fixture)
     assert result.returncode == 0 and "package-1: long-term 190.0 W over 32.0 s, short-term 190.0 W" in result.stdout
     assert {limit.read_text() for limit in limits} == {"190000000\n"}
+    assert saved.read_text() == example and level() == ["Z8_CPU_POWER_WATTS=190"]
+    assert installed.read_text() == (fixture_host / "cpu-power-limit.sh").read_text() and os.access(installed, os.X_OK)
+    assert (root / "etc/systemd/system" / unit.name).read_text() == unit.read_text()
+    # The unit is enabled for the next boot and never restarted: a restart would reach the services requiring it.
+    assert services.read_text().splitlines()[-2:] == ["daemon-reload", f"enable {unit.name}"], services.read_text()
+    result = run("t1-power-limit", "165", target=fixture)
+    assert result.returncode == 0 and "package-0: long-term 165.0 W over 32.0 s, short-term 165.0 W" in result.stdout
+    assert {limit.read_text() for limit in limits} == {"165000000\n"} and level() == ["Z8_CPU_POWER_WATTS=165"]
+    # After a boot the firmware is back at its default; without a level the saved one returns, not the kit default.
+    limits[0].write_text("205000000\n")
+    limits[1].write_text("266500000\n")
+    result = run("t1-power-limit", target=fixture)
+    assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"165000000\n"}, result.stdout
+    assert level() == ["Z8_CPU_POWER_WATTS=165"]
+    # A refused level changes nothing that is saved.
+    assert run("t1-power-limit", "240", target=fixture).returncode == 2 and level() == ["Z8_CPU_POWER_WATTS=165"]
     result = run("t1-power-limit", "205", target=fixture)
     assert result.returncode == 0 and {limit.read_text() for limit in limits} == {"205000000\n"}
 
@@ -192,6 +223,9 @@ else:
     assert "--cpu-load" not in stress_log.read_text()
     # The line is 9 °C below the critical temperature, whatever the sensor's own high threshold says.
     assert "Package id 0: peak 64 °C, stop line 84 °C\nPackage id 1: peak 60 °C, stop line 84 °C" in result.stdout
+    # The peaks are repeated below the trace output, right above the last two lines.
+    assert ("Package id 0: peak 64 °C, stop line 84 °C\nPackage id 1: peak 60 °C, stop line 84 °C\n"
+            "Finished t1-cpu: exit 0, logger exit 0\nLog: ") in result.stdout, result.stdout
     readings = result.stdout.split("\n[Last package readings in °C, one second apart]\n")[1]
     assert re.search(r"^Package id 0:( 64){2,}\nPackage id 1:( 60){2,}$", readings, re.M), result.stdout
     assert "\nCore 0: " not in result.stdout and "Stopped the load" not in result.stdout, result.stdout
@@ -206,6 +240,7 @@ else:
     assert result.returncode == 1 and stages == ["full"] and time.monotonic() - started < 10, result.stdout
     assert "Stopped the load: Package id 1 reached 85 °C, stop line 84 °C" in result.stdout, result.stdout
     assert "Package id 1: peak 85 °C, stop line 84 °C" in result.stdout
+    assert re.search(r"\nStopped the load: Package id 1 reached 85 °C[^\n]*\nFinished t1-cpu: exit 1", result.stdout)
     assert re.search(r"^Package id 1:( 60)* 85", result.stdout, re.M), result.stdout
     assert "RAS --error-count" in result.stdout.split("\n[RAS after stress]\n")[1], result.stdout
     # One degree below the line the load runs to its end.

@@ -66,16 +66,7 @@ bash host/run-step.sh t1-cpu-prepare
 bash host/run-step.sh t1-power-limit
 ```
 
-这个设置重启后失效，所以再装一个开机单元和它的档位文件。换档位时改 `/etc/z8-cpu-power.env` 里的 `Z8_CPU_POWER_WATTS`（100 到 205），再重启这个服务。
-
-```bash
-sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
-sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
-sudo install -m 0644 host/z8-cpu-power.env.example /etc/z8-cpu-power.env
-sudo systemctl daemon-reload
-sudo systemctl enable --now z8-cpu-power-limit.service
-bash host/cpu-power-limit.sh show
-```
+固件每次开机都恢复默认上限，所以这条命令同时装好开机单元，并把档位存进 `/etc/z8-cpu-power.env`，重启后自动生效。换档位时带上瓦数（100 到 205）再跑一次，例如 `bash host/run-step.sh t1-power-limit 165`。不带瓦数时沿用已存的档位，没存过才用套件默认值。只想临时试一个档位、不存下来，用 `sudo bash host/cpu-power-limit.sh 165`。
 
 **2026-11-30 的实测，风扇最低转速 100、室温约 22 °C。** 功耗和频率取自 `turbostat` 的 `PkgWatt` 和 `Bzy_MHz`。
 
@@ -112,7 +103,7 @@ stress-ng --cpu "$(nproc)" --cpu-method matrixprod --timeout 60s --metrics-brief
 bash host/run-step.sh t1-cpu
 ```
 
-这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 9 °C，本机是 84 °C。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数。原先的停止线是 87 °C、每 2 秒采样一次，风扇最低转速 20 的那一次读到 91–92 °C 才停下，离死机只差 1–2 °C，所以收紧。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 4 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
+这一步记录双路 CPU、微码和 DDR4 NUMA 节点，跑 30 分钟 `matrixprod`，比较前后的 RAS。负载期间脚本每秒读一次两路的 Package 温度，任何一路到停止线就结束负载，步骤记为失败，并照常留下 RAS 记录。停止线是 crit 减 9 °C，本机是 84 °C。发出停止后脚本继续采样到负载退出。结束后日志里有两路各自的峰值和最后 60 秒的逐秒读数，峰值还会在屏幕最后的 `Finished` 一行上方再打一遍。原先的停止线是 87 °C、每 2 秒采样一次，风扇最低转速 20 的那一次读到 91–92 °C 才停下，离死机只差 1–2 °C，所以收紧。任一在线的 socket 读不到 Package 温度时不开始加载。`t1-avx` 和 4 小时的 `t2-ddr4` 有同样的保护。这台机器到 crit 会直接死机，所以只在明确要绕开时才用 `Z8_THERMAL_GATE=off` 关掉它。原先的“半载预热加阈值”已经去掉：50% 占空在本机接近满功耗，CPU1 又在下风处，那两个阈值总是误拦。
 
 保留 `matrixprod` 作为通用负载，再单独跑 30 分钟 **AVX-512 VNNI**。Xubuntu 26.04 的 stress-ng 0.20.01 提供 `vpdpbusd512` intrinsic。8269CY 启动后应枚举 Linux 标志 `avx512f` 和 `avx512_vnni`。先跑 5 秒确认确有 bogo ops 且压力项通过，再跑双路全核。 [Ubuntu stress-ng VNNI 参数](https://manpages.ubuntu.com/manpages/resolute/man1/stress-ng.1.html) · [Cascade Lake AVX 频率实测](https://www.nas.nasa.gov/hecc/support/kb/cascade-lake-processors_579.html)
 

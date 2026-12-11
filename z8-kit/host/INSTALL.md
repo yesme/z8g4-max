@@ -127,15 +127,10 @@ rm -f -- "$img"
 T1 装在 SanDisk 临时系统里的功耗上限单元不会带到这套系统。它是另一块盘上的另一个系统，而固件每次开机都把上限恢复成默认值。F10 里的风扇最低转速存在主板上，不用重设。加任何全核负载之前，从 `z8-kit` 根执行：
 
 ```bash
-sudo install -Dm0755 host/cpu-power-limit.sh /usr/local/libexec/z8-cpu-power-limit
-sudo install -m 0644 host/systemd/z8-cpu-power-limit.service /etc/systemd/system/
-sudo install -m 0644 host/z8-cpu-power.env.example /etc/z8-cpu-power.env
-sudo systemctl daemon-reload
-sudo systemctl enable --now z8-cpu-power-limit.service
-bash host/cpu-power-limit.sh show
+bash host/run-step.sh t1-power-limit
 ```
 
-两路都应显示长时和短时上限为 190 W。这是 T1 在 SanDisk 临时系统上定下的档位，随套件里的 `z8-cpu-power.env.example` 带过来，不用从 SanDisk 拷。之后换档位时改 `/etc/z8-cpu-power.env` 再重启这个服务，并把套件里的样例改成同一个值。
+这条命令设好上限、装好开机单元，并把档位存进 `/etc/z8-cpu-power.env`。两路都应显示长时和短时上限为 190 W。这是 T1 在 SanDisk 临时系统上定下的档位，随套件里的 `z8-cpu-power.env.example` 带过来，不用从 SanDisk 拷。之后换档位时带上瓦数再跑一次，例如 `bash host/run-step.sh t1-power-limit 165`，并把套件里的样例改成同一个值。
 
 - **`i1-boot` 会核对**这个单元已启用、上限已生效，否则这一步失败。
 - **`z8-infer.service` 和 `z8-buildbarn-worker.service` 依赖它**，没装时这两个服务起不来。
