@@ -153,7 +153,7 @@ bash host/run-step.sh t1-avx
 ## T2. 只测 DDR4
 
 1. 沿用 T1 的硬件。DDR4 仍用 CPU0、CPU1 各自 DIMM 1/3/5/8/10/12。F10 确认 192 GiB、每路六条，NUMA 开、Fast Boot 和 SNC 关。P1000 留在槽 4，无线过渡时 AX210 留在槽 7。
-2. F9 选 Ventoy UEFI，在菜单选现有的 Memtest86+ x86_64。选完整地址范围和默认测试集，Rowhammer 保持关闭。进 Memtest86+ 之前先按本节末尾的说明在 F10 关掉 Turbo。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
+2. 先把 Memtest86+ 放到 Ventoy 盘上，做法见本节末尾；本机的 Ventoy 盘原先没有这份镜像。F9 选 Ventoy UEFI，在菜单选 `memtest86+x64.iso`，问启动方式时选 `Boot in normal mode`。选完整地址范围和默认测试集，Rowhammer 保持关闭。进 Memtest86+ 之前先按本节末尾的说明在 F10 关掉 Turbo。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
 3. 回 SanDisk 上的临时 Xubuntu，按下面顺序核容量、开温度采样、跑 Linux 压测。日志都留在 `~/z8-burnin`。
 
 **Memtest86+ 期间关掉 Turbo。** 2026-12-01 定下，依据是 Memtest86+ 的文档、源码和维护者的实测，本机的结果待记录。
@@ -164,6 +164,14 @@ bash host/run-step.sh t1-avx
 - **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
 - **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 84 °C 低，是给“显示的可能是 CPU0”留出余量。
 - **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
+
+**把 Memtest86+ 放到 Ventoy 盘上。** Ubuntu 的 `memtest86+` 包自带一份可启动的 ISO，不用另外下载。在 SanDisk 上的临时系统里装包，Ventoy 盘保持插着：
+
+```bash
+sudo apt install memtest86+
+```
+
+然后用文件管理器打开 `/usr/lib/memtest86+/`，把 `memtest86+x64.iso` 拷到 Ventoy 盘的根目录，再在侧栏右键这块盘选“弹出”，让数据写完。2026-12-11 核对过 Ubuntu 26.04 的包里有这个文件；从 Ventoy 启动它的结果待记录。 [Ubuntu 26.04 `memtest86+` 的文件列表](https://packages.ubuntu.com/resolute/amd64/memtest86+/filelist) · [Ventoy 支持的镜像](https://github.com/ventoy/Ventoy)
 
 ### 开跑前核容量和 NUMA
 
