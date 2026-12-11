@@ -18,8 +18,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
-  t4-hdd-status BY_ID...        Print SMART self-test status for seven confirmed drives
-  t4-hdd-start BY_ID...         Start background Extended SMART tests on those drives
+  t4-hdd-status [BY_ID...]      Print the SMART reports of the seven HC620 drives and a self-test summary
+  t4-hdd-start [BY_ID...]       Start background Extended SMART tests on those drives; without BY_ID, on the seven found
   t5-cuda-build                Build the CUDA test utilities on the SanDisk system
   t5-gpu-burn GPU-UUID[,GPU-UUID...]   Burn one or two V100s for 15 min, or four for 60 min
   t5-pinned NODE0,NODE1 GPU-UUID,...   Run interleaved DDR4 H-to-D on four V100s
@@ -218,6 +218,45 @@ smart_snapshot() {
     return "$status"
 }
 
+# The whole SATA drives that report 14 TB and host-managed zones, one by-id name for each drive.
+host_managed_drives() {
+    local disk resolved
+    local -A seen=()
+    for disk in /dev/disk/by-id/ata-*; do
+        [[ -b "$disk" && "$disk" != *-part[0-9]* ]] || continue
+        [[ $(lsblk -bdnro SIZE,ZONED -- "$disk") =~ ^14[0-9]{12}\ host-managed$ ]] || continue
+        resolved=$(readlink -f -- "$disk")
+        [[ ! ${seen[$resolved]+present} ]] || continue
+        seen[$resolved]=1
+        printf '%s\n' "$disk"
+    done
+}
+
+# Print the full SMART report of each drive, then the few lines that tell how its self-test stands.
+hdd_status() {
+    local disk report status result=0 summary=''
+    set +x
+    for disk in "$@"; do
+        status=0
+        report=$(sudo smartctl -x "$disk") || status=$?
+        printf '%s\n' "$report"
+        summary+="${disk##*/}"$'\n'
+        if (( status )); then
+            summary+="  smartctl status: $status (bitmask)"$'\n'
+            result=1
+        fi
+        summary+=$(awk '
+            function show(indent) { gsub(/[ \t]+/, " "); sub(/^ /, ""); print indent $0 }
+            /^Self-test execution status/ { held = 1; show("  "); next }
+            held && /^[ \t]/ { show("    "); next }
+            { held = 0 }
+            /overall-health|^Current Temperature:|^# 1 / || /^ *(5|197|198|199) [A-Z]/ { show("  ") }
+        ' <<< "$report")$'\n'
+    done
+    printf '\n[Self-test summary]\n%s' "$summary"
+    return "$result"
+}
+
 check_disk_ids() {
     local prefix=$1 disk resolved
     shift
@@ -234,7 +273,7 @@ check_disk_ids() {
 run_step() {
     local disk id node nodes="${1:-}" size duration count mode pid runner result=0 missing=0
     local cpu_count node_mib
-    local -a selected_nodes
+    local -a selected_nodes found
     case "$step" in
         t1-network)
             bash host/inventory.sh --network
@@ -332,17 +371,28 @@ run_step() {
             return "$result"
             ;;
         t4-hdd-status|t4-hdd-start)
-            [[ $# == 7 ]] || fail 'Supply seven confirmed SATA by-ids in SATA0–6 order.'
+            # Without arguments the step takes the 14 TB host-managed SATA drives it finds.
+            if (( $# == 0 )); then
+                mapfile -t found < <(host_managed_drives)
+                set -- "${found[@]}"
+                [[ $# == 7 ]] || fail "Found $# host-managed 14 TB SATA drives, expected seven: ${found[*]##*/}"
+            fi
+            [[ $# == 7 ]] || fail 'Supply the seven SATA by-ids, or none to take the seven drives found.'
             check_disk_ids ata- "$@"
             for disk in "$@"; do
-                size=$(lsblk -b -d -n -r -o SIZE,ZONED -- "$disk")
+                size=$(lsblk -bdnro SIZE,ZONED -- "$disk")
                 [[ "$size" =~ ^14[0-9]{12}\ host-managed$ ]] || fail "Expected a 14 TB host-managed drive: $disk ($size)"
             done
             lsblk -d -o NAME,MODEL,SERIAL,SIZE,ZONED "$@"
             if [[ "$step" == t4-hdd-start ]]; then
+                # A start by mistake must not throw away the progress of tests that are already running.
+                for disk in "$@"; do
+                    [[ $(sudo smartctl -c "$disk" || true) != *'Self-test routine in progress'* ]] ||
+                        fail "A self-test is already running on $disk. Look at it with t4-hdd-status."
+                done
                 for disk in "$@"; do sudo smartctl -t long "$disk" || result=1; done
             else
-                for disk in "$@"; do smart_snapshot "$disk" || result=1; done
+                hdd_status "$@" || result=1
             fi
             return "$result"
             ;;
