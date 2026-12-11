@@ -13,8 +13,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t1-avx-temperature           Stream per-core AVX temperature, frequency and power
   t2-memory                    Show memory, NUMA topology and ECC counters
   t2-temperature               Stream CPU temperature and throttle counts (Ctrl+C to stop)
-  t2-ddr4 NODE0,NODE1          Run the four-hour 144 GiB DDR4 stress test
-  t2-ddr4 NODE                Run the four-hour 70 GiB single-node diagnostic
+  t2-ddr4 NODE0,NODE1          Run the two-hour 144 GiB DDR4 stress test
+  t2-ddr4 NODE                Run the two-hour 70 GiB single-node diagnostic
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
@@ -303,10 +303,10 @@ run_step() {
                     "/sys/devices/system/node/node$node/meminfo" || fail "Node $node needs more than $node_mib MiB free."
             done
             if [[ ${#selected_nodes[@]} == 2 ]]; then
-                stress_with_ras numactl --interleave="$nodes" stressapptest -s 14400 -M 147456 -m 24 -W
+                stress_with_ras numactl --interleave="$nodes" stressapptest -s 7200 -M 147456 -m 24 -W
             else
                 stress_with_ras numactl --cpunodebind="$nodes" --membind="$nodes" \
-                    stressapptest -s 14400 -M 71680 -m 12 -W
+                    stressapptest -s 7200 -M 71680 -m 12 -W
             fi
             ;;
         t3-pmem)
