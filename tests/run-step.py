@@ -221,10 +221,10 @@ else:
     result, stages = cpu_step(64, 60)
     assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
     assert "--cpu-load" not in stress_log.read_text()
-    # The line is 9 °C below the critical temperature, whatever the sensor's own high threshold says.
-    assert "Package id 0: peak 64 °C, stop line 84 °C\nPackage id 1: peak 60 °C, stop line 84 °C" in result.stdout
+    # The line is 6 °C below the critical temperature, whatever the sensor's own high threshold says.
+    assert "Package id 0: peak 64 °C, stop line 87 °C\nPackage id 1: peak 60 °C, stop line 87 °C" in result.stdout
     # The peaks are repeated below the trace output, right above the last two lines.
-    assert ("Package id 0: peak 64 °C, stop line 84 °C\nPackage id 1: peak 60 °C, stop line 84 °C\n"
+    assert ("Package id 0: peak 64 °C, stop line 87 °C\nPackage id 1: peak 60 °C, stop line 87 °C\n"
             "Finished t1-cpu: exit 0, logger exit 0\nLog: ") in result.stdout, result.stdout
     readings = result.stdout.split("\n[Last package readings in °C, one second apart]\n")[1]
     assert re.search(r"^Package id 0:( 64){2,}\nPackage id 1:( 60){2,}$", readings, re.M), result.stdout
@@ -236,26 +236,26 @@ else:
 
     # A package at its stop line ends a load that would have gone on, and the evidence is still collected.
     started = time.monotonic()
-    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="15")
+    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="15")
     assert result.returncode == 1 and stages == ["full"] and time.monotonic() - started < 10, result.stdout
-    assert "Stopped the load: Package id 1 reached 85 °C, stop line 84 °C" in result.stdout, result.stdout
-    assert "Package id 1: peak 85 °C, stop line 84 °C" in result.stdout
-    assert re.search(r"\nStopped the load: Package id 1 reached 85 °C[^\n]*\nFinished t1-cpu: exit 1", result.stdout)
-    assert re.search(r"^Package id 1:( 60)* 85", result.stdout, re.M), result.stdout
+    assert "Stopped the load: Package id 1 reached 88 °C, stop line 87 °C" in result.stdout, result.stdout
+    assert "Package id 1: peak 88 °C, stop line 87 °C" in result.stdout
+    assert re.search(r"\nStopped the load: Package id 1 reached 88 °C[^\n]*\nFinished t1-cpu: exit 1", result.stdout)
+    assert re.search(r"^Package id 1:( 60)* 88", result.stdout, re.M), result.stdout
     assert "RAS --error-count" in result.stdout.split("\n[RAS after stress]\n")[1], result.stdout
     # One degree below the line the load runs to its end.
-    result, stages = cpu_step(64, 60, Z8_HEAT="83", Z8_HEAT_SECONDS="1")
-    assert result.returncode == 0 and "Package id 1: peak 83 °C" in result.stdout, result.stdout
+    result, stages = cpu_step(64, 60, Z8_HEAT="86", Z8_HEAT_SECONDS="1")
+    assert result.returncode == 0 and "Package id 1: peak 86 °C" in result.stdout, result.stdout
     # The round that stops the load records both packages, not only the one listed first.
-    result, stages = cpu_step(64, 60, Z8_HEAT_FIRST="86", Z8_HEAT="90", Z8_HEAT_SECONDS="15")
-    assert result.returncode == 1 and "Stopped the load: Package id 0 reached 86 °C" in result.stdout, result.stdout
-    assert "Package id 0: peak 86 °C" in result.stdout and "Package id 1: peak 90 °C" in result.stdout, result.stdout
+    result, stages = cpu_step(64, 60, Z8_HEAT_FIRST="88", Z8_HEAT="91", Z8_HEAT_SECONDS="15")
+    assert result.returncode == 1 and "Stopped the load: Package id 0 reached 88 °C" in result.stdout, result.stdout
+    assert "Package id 0: peak 88 °C" in result.stdout and "Package id 1: peak 91 °C" in result.stdout, result.stdout
     # Sampling goes on while a stopped load winds down, so the peak is the real one.
-    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="15", Z8_SLOW_STOP="89")
-    assert result.returncode == 1 and "Stopped the load: Package id 1 reached 85 °C" in result.stdout, result.stdout
-    assert "Package id 1: peak 89 °C" in result.stdout, result.stdout
+    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="15", Z8_SLOW_STOP="90")
+    assert result.returncode == 1 and "Stopped the load: Package id 1 reached 88 °C" in result.stdout, result.stdout
+    assert "Package id 1: peak 90 °C" in result.stdout, result.stdout
     # The override runs the same load without the watchdog.
-    result, stages = cpu_step(64, 60, Z8_HEAT="85", Z8_HEAT_SECONDS="1", Z8_THERMAL_GATE="off")
+    result, stages = cpu_step(64, 60, Z8_HEAT="88", Z8_HEAT_SECONDS="1", Z8_THERMAL_GATE="off")
     assert result.returncode == 0 and stages == ["full"], result.stdout + result.stderr
     assert "Stopped the load" not in result.stdout and "Peak package temperature" not in result.stdout
 

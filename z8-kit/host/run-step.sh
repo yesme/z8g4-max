@@ -36,7 +36,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
 Default logs: ~/z8-burnin/steps. Override the directory with Z8_LOG_DIR.
-The stress steps end their load when a CPU package reaches its stop line (84 °C here). Z8_THERMAL_GATE=off disables that.
+The stress steps end their load when a CPU package reaches its stop line (87 °C here). Z8_THERMAL_GATE=off disables that.
 Z8_POWER_CHECK=off lets a stress step start although the CPU packages may burst above the cooler rating.
 EOF
 }
@@ -59,7 +59,7 @@ ras() {
 }
 
 # One "label<TAB>temperature<TAB>stop line" row per CPU package, in whole degrees Celsius. The stop line
-# is 9 °C below the critical temperature: 84 °C on this machine, which freezes at 93 °C.
+# is 6 °C below the critical temperature: 87 °C on this machine, which freezes at 93 °C.
 package_temperatures() {
     local label sensor input crit
     for label in /sys/class/hwmon/hwmon*/temp*_label; do
@@ -68,7 +68,7 @@ package_temperatures() {
         read -r input < "${sensor}_input" || continue
         read -r crit < "${sensor}_crit" || continue
         [[ $input =~ ^[0-9]+$ && $crit =~ ^[1-9][0-9]*$ ]] || continue
-        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$(((crit - 9000) / 1000))"
+        printf '%s\t%s\t%s\n' "$(<"$label")" "$((input / 1000))" "$(((crit - 6000) / 1000))"
     done
 }
 
