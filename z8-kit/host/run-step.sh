@@ -17,6 +17,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t2-ddr4 NODE                Run the two-hour 70 GiB single-node diagnostic
   t3-tools                     Install the PMem tools, with ipmctl from the Ubuntu archive
   t3-before                    Record the PMem modules, regions and goal before the App Direct goal
+  t3-fw-check                  Fetch HP's PMem image 5446 and ask every module whether it accepts it; writes nothing
+  t3-fw-load [DIMM_ID,...]     Stage that image on the named modules, or on all; a power cycle activates it
   t3-goal                      Request App Direct on all PMem; it asks before it commits
   t3-after                     After the reboot, check that the goal took effect and list the regions
   t3-namespaces REGION REGION  Cut each socket's region into the model and the tier namespace
@@ -292,6 +294,8 @@ run_step() {
     local cpu_count node_mib
     local -a selected_nodes found packages
     local version package
+    local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
+    local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
         t1-network)
             bash host/inventory.sh --network
@@ -401,6 +405,31 @@ EOF
                 sudo ipmctl show -a -goal
                 sudo ndctl list -N
             } 2>&1 | tee "$HOME/z8-burnin/pmem-before.log"
+            ;;
+        t3-fw-check)
+            # HP SoftPaq SP113620 holds the last image for the 100 series. This step writes nothing to a module.
+            sudo apt-get install cabextract
+            mkdir -p -- "$HOME/z8-pmem-firmware"
+            cd -- "$HOME/z8-pmem-firmware"
+            curl --fail --location --show-error --output sp113620.exe \
+                https://ftp.hp.com/pub/softpaq/sp113501-114000/sp113620.exe
+            sha256sum -c <<'EOF'
+4ceb08b58866c6d59e4c7c31885335d339ae7fe5ecc55622e95634877b92083d  sp113620.exe
+EOF
+            cabextract -F "$pmem_image" sp113620.exe
+            sha256sum -c <<< "$pmem_image_sum  $pmem_image"
+            sudo ipmctl load -source "$PWD/$pmem_image" -examine -dimm
+            ;;
+        t3-fw-load)
+            [[ $# == 0 || ($# == 1 && $1 =~ ^0x[0-9a-fA-F]{4}(,0x[0-9a-fA-F]{4})*$) ]] ||
+                fail 'Pass no argument for all modules, or module IDs joined by commas, for example 0x0001,0x1111.'
+            cd -- "$HOME/z8-pmem-firmware" 2> /dev/null || fail 'Run t3-fw-check first; it fetches the image.'
+            sha256sum -c <<< "$pmem_image_sum  $pmem_image"
+            # A module that refuses the image must not hide what the others staged.
+            result=0
+            sudo ipmctl load -source "$PWD/$pmem_image" -dimm "$@" || result=$?
+            sudo ipmctl show -dimm -firmware
+            return "$result"
             ;;
         t3-goal)
             # The preview and its question go straight to the terminal. Through the log pipe the question
@@ -630,7 +659,7 @@ step="${1:---help}"
 case "$step" in
     --help|-h) usage; exit 0 ;;
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
-    t3-tools|t3-before|t3-goal|t3-after|t3-namespaces|t3-pmem|\
+    t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-pmem|\
     t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;

@@ -170,7 +170,8 @@ ata-HC620-1
 
     # The PMem steps wrap the long command blocks of the manual.
     for tool in ("ipmctl", "ndctl", "modprobe"):
-        stub(fake_bin / tool, f'printf "{tool} %s\\n" "$*" | tee -a "$Z8_FIXTURE/pmem.log"')
+        stub(fake_bin / tool, f'printf "{tool} %s\\n" "$*" | tee -a "$Z8_FIXTURE/pmem.log"\n'
+                              '[[ ! -e "$Z8_FIXTURE/refuse-$1" ]]')
     stub(fake_bin / "apt-get", 'printf "%s\\n" "$*" >> "$Z8_FIXTURE/apt.log"')
     stub(fake_bin / "curl", '[[ "$1 $2 $3 $4" == "--fail --location --show-error --output" ]]\n'
                              'echo deb > "$5"; echo "$6" >> "$Z8_FIXTURE/curl.log"')
@@ -209,6 +210,52 @@ ata-HC620-1
     assert pmem.read_text().splitlines() == before
     saved = (root / "z8-burnin/pmem-before.log").read_text()
     assert all(f"\n{line}\n" in saved for line in before[1:]) and "modprobe" not in saved, saved
+
+    # The firmware check proves the package and the image, then only examines; nothing is staged.
+    stub(fake_bin / "cabextract", 'printf "cabextract %s\\n" "$*" >> "$Z8_FIXTURE/pmem.log"; echo image > "$2"')
+    for name in ("pmem.log", "apt.log", "sums.log", "curl.log"):
+        (root / name).unlink()
+    result = run("t3-fw-load", target=fixture)
+    assert result.returncode == 2 and "Run t3-fw-check first" in result.stdout and not pmem.exists(), result.stdout
+    (root / "bad-sum").touch()
+    result = run("t3-fw-check", target=fixture)
+    assert result.returncode != 0 and not pmem.exists(), result.stdout
+    (root / "bad-sum").unlink()
+    (root / "sums.log").unlink()
+    result = run("t3-fw-check", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    image = root / "z8-pmem-firmware/fw_ekvb0_1.2.0.5446_rel.bin"
+    assert pmem.read_text().splitlines() == [
+        "cabextract -F fw_ekvb0_1.2.0.5446_rel.bin sp113620.exe", f"ipmctl load -source {image} -examine -dimm"]
+    assert (root / "apt.log").read_text().splitlines() == ["install cabextract"] * 2
+    assert set((root / "curl.log").read_text().splitlines()) == {
+        "https://ftp.hp.com/pub/softpaq/sp113501-114000/sp113620.exe"}
+    assert (root / "sums.log").read_text().splitlines() == [
+        "4ceb08b58866c6d59e4c7c31885335d339ae7fe5ecc55622e95634877b92083d  sp113620.exe",
+        "bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd  fw_ekvb0_1.2.0.5446_rel.bin"]
+
+    # Staging takes all modules or a comma list of IDs, and shows the staged versions even when a module refuses.
+    pmem.unlink()
+    for arguments in (("0x1",), ("0x0001", "0x1111"), ("all",), ("0x0001,",), ("0x0001;reboot",)):
+        result = run("t3-fw-load", *arguments, target=fixture)
+        assert result.returncode == 2 and "module IDs joined by commas" in result.stdout, result.stdout
+    assert not pmem.exists()
+    result = run("t3-fw-load", "0x0001,0x1111", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = run("t3-fw-load", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (root / "refuse-load").touch()
+    result = run("t3-fw-load", target=fixture)
+    (root / "refuse-load").unlink()
+    assert result.returncode == 1, result.stdout + result.stderr
+    staged = "ipmctl show -dimm -firmware"
+    assert pmem.read_text().splitlines() == [
+        f"ipmctl load -source {image} -dimm 0x0001,0x1111", staged,
+        f"ipmctl load -source {image} -dimm", staged, f"ipmctl load -source {image} -dimm", staged]
+    (root / "bad-sum").touch()
+    result = run("t3-fw-load", target=fixture)
+    (root / "bad-sum").unlink()
+    assert result.returncode != 0 and pmem.read_text().count("load") == 3, result.stdout
 
     # The goal's preview and question bypass the log pipe; the resulting goal is logged.
     pmem.unlink()
