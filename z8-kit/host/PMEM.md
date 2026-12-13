@@ -5,35 +5,10 @@
 **验机和正式系统都用 Xubuntu 26.04.1 amd64。** 验机用装在 SanDisk U 盘上的临时系统，重启后工具和日志还在。普通 Live 也能跑下面的安装命令，重启后需重新装工具。Live 镜像有 `dmsetup` 和 `jq`，缺 `ipmctl`、`ndctl`、`daxctl`、`fio`、`rasdaemon` 和 `stressapptest`。26.04 官方源提供后五个包；`ipmctl` 从 Canonical 的官方归档取三份同版 `.deb`，其余依赖由 26.04 APT 解析。软件源继续使用 26.04（`resolute`）。 [Xubuntu 26.04.1 官方 manifest](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Ubuntu ipmctl 包索引](https://packages.ubuntu.com/ipmctl) · [Canonical 官方归档](https://archive.ubuntu.com/ubuntu/pool/universe/i/ipmctl/)
 
 ```bash
-sudo apt update
-sudo apt install curl ndctl daxctl fio jq dmsetup xfsprogs rasdaemon stressapptest
-mkdir -p "$HOME/z8-ipmctl-packages"
-cd "$HOME/z8-ipmctl-packages"
-version=03.00.00.0485-1build1
-base=https://archive.ubuntu.com/ubuntu/pool/universe/i/ipmctl
-packages=(
-    "ipmctl_${version}_amd64.deb"
-    "libipmctl5_${version}_amd64.deb"
-    "libipmctl-common_${version}_all.deb"
-)
-for package in "${packages[@]}"; do
-    curl --fail --location --show-error --output "$package" "$base/$package" || break
-done
-sha256sum -c <<'EOF'
-819e4b6d1deac9dcabdac70c15a84666191109cbe6fe3b8b5d36308358602253  ipmctl_03.00.00.0485-1build1_amd64.deb
-2344ac0eae25fbac22f4592ae710619d537a6882208561b00d5929c5d3d0c7bf  libipmctl5_03.00.00.0485-1build1_amd64.deb
-fbfe35dbb9ff4578b33850b1d1c561b748eaec3cef152b2c2fe7be4acd1370c1  libipmctl-common_03.00.00.0485-1build1_all.deb
-EOF
+bash host/run-step.sh t3-tools
 ```
 
-三份校验均为 `OK` 后，在同一终端先模拟。新增依赖应来自 26.04，包括 `libndctl6` 和 `libdaxctl1`。看到模拟通过后再实际装。
-
-```bash
-apt-get -s install "${packages[@]/#/./}"
-sudo apt install "${packages[@]/#/./}"
-ipmctl version
-/usr/bin/fio --enghelp | grep -E 'libpmem|dev-dax'
-```
+这一步先装 26.04 源里的包，再从 Canonical 归档下载三份 `ipmctl` 03.00.00.0485-1build1 的 `.deb`，逐个核对 SHA-256，三份都对才安装；校验值写在脚本里。`apt` 安装前会列出要新增的依赖并等确认，新增依赖应来自 26.04，包括 `libndctl6` 和 `libdaxctl1`。最后打印 `ipmctl version`，并列出 fio 的 `libpmem` 和 `dev-dax` 两个引擎。下载地址和三个校验值在 2026-12-13 重新下载核对过。
 
 已在 Ubuntu 26.04 amd64 用户空间验证 APT 模拟通过，并用 26.04 的运行库成功执行 `ipmctl version`，输出 `03.00.00.0485-1build1`。已查 Ubuntu `7.0.0-43-generic` 的构建配置，包含 `CONFIG_ACPI_NFIT=m`、`CONFIG_LIBNVDIMM=y`、`CONFIG_BLK_DEV_PMEM=m`、`CONFIG_FS_DAX=y` 和 `CONFIG_DEV_DAX_KMEM=m`。26.04 的 `fio 3.41-2` 包含两个 PMDK 引擎。上机从 Z8 原生启动，按下面步骤确认 `show -dimm` 能识别 12 条模块。 [Ubuntu 26.04 ndctl](https://packages.ubuntu.com/en/resolute/ndctl) · [Ubuntu 26.04 fio](https://packages.ubuntu.com/resolute/fio)
 
@@ -67,20 +42,10 @@ DDR4-only 测试通过后断电，把 12 条 PMem 插进空槽。第一次混插
 从 F9 启动 SanDisk 上的临时 Xubuntu 26.04.1，打开终端。工具还没装时，先确认有线或 AX210 过渡联网并执行 [T3 准备工具](#t3-准备工具)。运行下面的只读盘点，输出同时显示在终端并保存到 `~/z8-burnin/pmem-before.log`。
 
 ```bash
-mkdir -p "$HOME/z8-burnin"
-sudo modprobe nfit
-{
-    uname -r
-    sudo ipmctl show -units GiB -socket
-    sudo ipmctl show -topology
-    sudo ipmctl show -dimm
-    sudo ipmctl show -dimm -firmware
-    sudo ipmctl show -memoryresources
-    sudo ipmctl show -region
-    sudo ipmctl show -a -goal
-    sudo ndctl list -N
-} 2>&1 | tee "$HOME/z8-burnin/pmem-before.log"
+bash host/run-step.sh t3-before
 ```
+
+这一步依次执行 `ipmctl show` 的 `-socket`、`-topology`、`-dimm`、`-dimm -firmware`、`-memoryresources`、`-region`、`-a -goal` 和 `ndctl list -N`。
 
 若 F10 识别 12 条而 `show -dimm` 识别不全，用 `sudo journalctl -k -b -g 'NFIT|nvdimm|pmem|dax'` 查固件表和内核枚举，再核 F10 解冻状态。仍不齐时先记录实际 DIMM 和 ACPI NFIT 错误，处理后在同版临时系统重新检查。
 
@@ -91,44 +56,30 @@ sudo modprobe nfit
 先按 [T3 固件判定](FIRMWARE.md#t3-pmem-100) 处理该批模块；若刷过，冷启后再采一次现状。已有两路正确的 App Direct region 时直接去第 3 步核对。发现旧 namespace 或未处理的 goal 时，先确认旧配置和数据处置。对可初始化的 12 条执行下面的 **`create -goal`**。在终端核预览确实列出两路各 6 条，再输入 `y`。
 
 ```bash
-sudo ipmctl create -goal MemoryMode=0 PersistentMemoryType=AppDirect
-sudo ipmctl show -a -goal
+bash host/run-step.sh t3-goal
 ```
+
+这一步执行 `sudo ipmctl create -goal MemoryMode=0 PersistentMemoryType=AppDirect`，预览和确认提示直接显示在终端，随后执行 `sudo ipmctl show -a -goal` 并记入日志。
 
 `MemoryMode=0` 表示 PMem 的 0% 用作 Intel Memory Mode，DDR4 仍是主内存。`AppDirect` 请求让每路的六条 PMem 做硬件交错。`show -a -goal` 要看到 `Status: New`，即请求已提交、等 BIOS 执行。此时在终端运行 `sudo reboot`，从 F9 回 SanDisk 上的临时系统。启动期间 BIOS 应用 goal，无需到 F10 再点 Apply。从 Memory Mode 改过来时内存总量会降到 192 GiB，POST 按 `Prompt on Memory Size Change` 提示确认。 [ipmctl create -goal](https://docs.pmem.io/ipmctl-user-guide/provisioning/create-memory-allocation-goal) · [HP Linux 配置，第 11 页](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=11)
 
 ### 3. 重启回 Xubuntu，核对生效再切 namespace
 
 ```bash
-{
-    sudo ipmctl show -a -goal
-    sudo ipmctl show -units GiB -socket
-    sudo ipmctl show -memoryresources
-    sudo ipmctl show -region
-    sudo ipmctl start -diagnostic
-} 2>&1 | tee "$HOME/z8-burnin/pmem-after.log"
+bash host/run-step.sh t3-after
 ```
+
+这一步执行 `ipmctl show` 的 `-a -goal`、`-socket`、`-memoryresources`、`-region` 和 `ipmctl start -diagnostic`，保存到 `~/z8-burnin/pmem-after.log`，随后执行 `ndctl list` 的 `-Ruv`、`-N` 和 `-RMC`。
 
 成功时同时满足两项。`show -goal` 无待处理请求，`show -region` 有两路状态健康的 App Direct 区域。每路装入标称 768 GiB，HP 给出的模块报告容量约少 2%，region 还受对齐影响。两边容量应相近，并与 `show -memoryresources` 的整机 App Direct 总量相符。若 goal 仍为 `New` 或显示 `Failed`，或只看到一边，先保存日志、检查 F10、DIMM、锁状态和固件，待修复后再切 namespace。把 `pmem-before.log` 和 `pmem-after.log` 一并留存。接着从 F9 进 Ventoy，选 Memtest86+ 做混插后的一个完整 pass，再回到 SanDisk 上的临时系统，确认两路 region 仍在，继续切 namespace。 [HP Z8 G4 QuickSpecs，第 15 页](https://h30434.www3.hp.com/psg/attachments/psg/Business-PC-Workstation-POS/44704/1/Z8%20G4%20Quickspecs%20v67.pdf#page=15)
-
-```bash
-sudo ndctl list -Ruv
-sudo ndctl list -N
-sudo ndctl list -RMC
-```
 
 region 是 BIOS 划出来的一大段空间，namespace 是 Linux 在这段空间里切出的一块。用 `ipmctl show -region` 的 `SocketID` 和 `ndctl` 的映射信息区分两个 socket，抄下各自的 region ID。新装每路取 258 GiB，能整除 12 MiB，也能整除 2 GiB。Linux 7.0 裸机通常选 2 GiB 热插拔块，但架构代码还看物理地址、固件建议或覆盖值；以 sysfs 为准。namespace 长度对齐只有在起点也对齐时才保证下一个边界对齐，devdax 自身数据偏移还可能改变实际映射。看每个 region 的对齐要求和 `available_size`，以实机返回为准。已有 namespace 时先核用途，切勿重复创建。 [ndctl 参数与对齐](https://docs.pmem.io/ndctl-user-guide/ndctl-man-pages/ndctl-create-namespace)
 
 ```bash
-# 这两项替换为上面实际看到的 region ID，例如 region0。
-R0=regionREPLACE_SOCKET0
-R1=regionREPLACE_SOCKET1
-sudo ndctl create-namespace -r "$R0" -m fsdax -s 258G --align=2M --map=dev --name=z8-model0
-sudo ndctl create-namespace -r "$R1" -m fsdax -s 258G --align=2M --map=dev --name=z8-model1
-sudo ndctl create-namespace -r "$R0" -m devdax --align=2M --name=z8-tier0
-sudo ndctl create-namespace -r "$R1" -m devdax --align=2M --name=z8-tier1
-sudo ndctl list -RNXu
+bash host/run-step.sh t3-namespaces region0 region1
 ```
+
+两个参数换成上面实际看到的 region ID，先写 socket 0 的，再写 socket 1 的。这一步在每个 region 上先建 258 GiB 的 `fsdax`（`--align=2M --map=dev`，名称 `z8-model0`、`z8-model1`），再把剩余空间建成 `devdax`（`--align=2M`，名称 `z8-tier0`、`z8-tier1`），最后执行 `ndctl list -RNXu`。
 
 预期两个 fsdax 块设备（`/dev/pmemX[.Y]`）给模型卷，两个 devdax 字符设备（`/dev/daxX.Y`）先跑 fio，之后才转 kmem。以输出为准记录四个 namespace UUID、容量、所属 socket。全部验证后恢复原 NVDIMM Freeze 策略。正式系统使用相同 UUID 恢复挂载和 kmem，已有 goal、namespace 和文件系统可直接复用。
 

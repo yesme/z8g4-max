@@ -350,6 +350,24 @@ bash host/run-step.sh t4-hdd-start
 
 **本机 2026-12-11 18:41 发起。** 七块盘型号均为 `HSH721414ALE6M0`，`lsblk` 报 `512 / 4096`，是 512e 版本，[对后续的影响见 BIOS 手册](BIOS.md#认盘以后检查能否用于-dm-zoned)。七块盘都受理了命令，各自报的预计耗时是 1669–1774 分钟，最晚一块预计 12-13 00:15 完成。发起三分钟后的摘要里，看得到的六块盘健康均为 `PASSED`，重映射、待处理、不可校正和 CRC 四项都是 0，温度 26–27 °C，都在扫描中、剩余 90%；第一块盘的摘要没有拍到。这些数字读自现场照片。
 
+**本机 2026-12-13 15:42 核对，七块全部通过。** 七块盘的状态行都是 `completed without error`，`# 1` 都是 `Extended offline Completed without error`，记录里的小时数是 27–30。健康均为 `PASSED`，重映射、待处理、不可校正和 CRC 四项都是 0，温度 21–25 °C。这些数字读自现场照片。
+
+**这批盘的通电计数被清零过，实际是用了四年多的盘。** 依据都来自当天的 `smartctl -x` 报告。
+
+- **属性 9 和设备统计里的 `Power-on Hours` 都是 45–47 小时。** 这等于装进本机以来的时间，自检记录里的 27–30 小时也对得上。
+- **旧的自检记录露了底。** 扫描前有四块盘留着以前的短自检记录，小时数是 9535、42373、48882 和 48883，远大于现在的计数。
+- **主轴运转时间没有被清掉。** 设备统计里的 `Spindle Motor Power-on Hours` 七块盘是 38751–42475 小时，合 4.4–4.9 年。
+- **写入量也在。** `Logical Sectors Written` 换算后每块 432–662 TB，是整盘容量的 31–47 倍，摊到每年不到 150 TB。WD 给这款盘标称的工作负载是每年 550 TB；读取量没有看。 [WD HC620 规格表第 1 页，经销商转存](https://cdn.blueally.com/hdstorageworks/datasheets/data-sheet-ultrastar-dc-hc620.pdf)
+
+慢扫的结论不受影响，它是当下把整个盘面读了一遍。受影响的是历史：重映射等四项的 0 只代表清零之后。这批盘按老盘对待，每月一次扩展自检照常做；三盘 RAIDZ1 上不可再得的数据要另有一份。
+
+要看这几项时，在最近一份状态日志里查：
+
+```bash
+cd ~/z8-burnin/steps
+grep -Ei 'power.on.hours|sectors written' "$(ls -t t4-hdd-status* | head -1)"
+```
+
 测试期间保持供电、通风，关闭自动休眠，避免同时跑 HDD 压测。每盘验最新一条 Extended 为 `Completed without error`，用启动前后日志的通电小时、序号和状态确认是这次结果。关注新增重映射、待处理扇区、不可校正扇区，以及内核 I/O 错误。若新增 SATA CRC 错误或链路 reset，先复核线材、供电与端口；若自检因关机或 reset 中断，处理原因后补跑该盘。smartctl 对这种结局的说明是“被主机的硬复位或软复位打断”。 [smartmontools 源码 `ataprint.cpp`](https://github.com/smartmontools/smartmontools/blob/master/smartmontools/ataprint.cpp)无须在原始 HC620 上跑 `badblocks -w`，这类随机位置写入会遇到主机管理 SMR 的顺序写限制。正式安装的 scrub 校验池内已有数据的 checksum，裸盘慢扫查各盘自身的介质与自检结果。 [OpenZFS scrub](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-scrub.8.html)
 
 ### 主机基线

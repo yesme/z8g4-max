@@ -15,6 +15,11 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t2-temperature               Stream CPU temperature and throttle counts (Ctrl+C to stop)
   t2-ddr4 NODE0,NODE1          Run the two-hour 144 GiB DDR4 stress test
   t2-ddr4 NODE                Run the two-hour 70 GiB single-node diagnostic
+  t3-tools                     Install the PMem tools, with ipmctl from the Ubuntu archive
+  t3-before                    Record the PMem modules, regions and goal before the App Direct goal
+  t3-goal                      Request App Direct on all PMem; it asks before it commits
+  t3-after                     After the reboot, check that the goal took effect and list the regions
+  t3-namespaces REGION REGION  Cut each socket's region into the model and the tier namespace
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
@@ -285,7 +290,8 @@ check_disk_ids() {
 run_step() {
     local disk id node nodes="${1:-}" size duration count mode pid runner result=0 missing=0
     local cpu_count node_mib
-    local -a selected_nodes found
+    local -a selected_nodes found packages
+    local version package
     case "$step" in
         t1-network)
             bash host/inventory.sh --network
@@ -359,6 +365,71 @@ run_step() {
                 stress_with_ras numactl --cpunodebind="$nodes" --membind="$nodes" \
                     stressapptest -s 7200 -M 71680 -m 12 -W
             fi
+            ;;
+        t3-tools)
+            sudo apt-get update
+            sudo apt-get install curl ndctl daxctl fio jq dmsetup xfsprogs rasdaemon stressapptest
+            # Ubuntu 26.04 has no ipmctl; these three packages come from the Canonical archive.
+            mkdir -p -- "$HOME/z8-ipmctl-packages"
+            cd -- "$HOME/z8-ipmctl-packages"
+            version=03.00.00.0485-1build1
+            packages=("ipmctl_${version}_amd64.deb" "libipmctl5_${version}_amd64.deb" "libipmctl-common_${version}_all.deb")
+            for package in "${packages[@]}"; do
+                curl --fail --location --show-error --output "$package" \
+                    "https://archive.ubuntu.com/ubuntu/pool/universe/i/ipmctl/$package"
+            done
+            sha256sum -c <<'EOF'
+819e4b6d1deac9dcabdac70c15a84666191109cbe6fe3b8b5d36308358602253  ipmctl_03.00.00.0485-1build1_amd64.deb
+2344ac0eae25fbac22f4592ae710619d537a6882208561b00d5929c5d3d0c7bf  libipmctl5_03.00.00.0485-1build1_amd64.deb
+fbfe35dbb9ff4578b33850b1d1c561b748eaec3cef152b2c2fe7be4acd1370c1  libipmctl-common_03.00.00.0485-1build1_all.deb
+EOF
+            sudo apt-get install "${packages[@]/#/./}"
+            ipmctl version
+            /usr/bin/fio --enghelp | grep -E 'libpmem|dev-dax'
+            ;;
+        t3-before)
+            mkdir -p -- "$HOME/z8-burnin"
+            sudo modprobe nfit
+            {
+                uname -r
+                sudo ipmctl show -units GiB -socket
+                sudo ipmctl show -topology
+                sudo ipmctl show -dimm
+                sudo ipmctl show -dimm -firmware
+                sudo ipmctl show -memoryresources
+                sudo ipmctl show -region
+                sudo ipmctl show -a -goal
+                sudo ndctl list -N
+            } 2>&1 | tee "$HOME/z8-burnin/pmem-before.log"
+            ;;
+        t3-goal)
+            # The preview and its question go straight to the terminal. Through the log pipe the question
+            # could wait in a buffer and the step would look stuck.
+            # shellcheck disable=SC2024
+            sudo ipmctl create -goal MemoryMode=0 PersistentMemoryType=AppDirect > /dev/tty 2>&1 < /dev/tty
+            sudo ipmctl show -a -goal
+            ;;
+        t3-after)
+            mkdir -p -- "$HOME/z8-burnin"
+            {
+                sudo ipmctl show -a -goal
+                sudo ipmctl show -units GiB -socket
+                sudo ipmctl show -memoryresources
+                sudo ipmctl show -region
+                sudo ipmctl start -diagnostic
+            } 2>&1 | tee "$HOME/z8-burnin/pmem-after.log"
+            sudo ndctl list -Ruv
+            sudo ndctl list -N
+            sudo ndctl list -RMC
+            ;;
+        t3-namespaces)
+            [[ $# == 2 && $1 =~ ^region[0-9]+$ && $2 =~ ^region[0-9]+$ && $1 != "$2" ]] ||
+                fail 'Pass the region of socket 0 and the region of socket 1, for example region0 region1.'
+            sudo ndctl create-namespace -r "$1" -m fsdax -s 258G --align=2M --map=dev --name=z8-model0
+            sudo ndctl create-namespace -r "$2" -m fsdax -s 258G --align=2M --map=dev --name=z8-model1
+            sudo ndctl create-namespace -r "$1" -m devdax --align=2M --name=z8-tier0
+            sudo ndctl create-namespace -r "$2" -m devdax --align=2M --name=z8-tier1
+            sudo ndctl list -RNXu
             ;;
         t3-pmem)
             sudo ipmctl show -units GiB -socket
@@ -558,7 +629,8 @@ run_step() {
 step="${1:---help}"
 case "$step" in
     --help|-h) usage; exit 0 ;;
-    t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|t3-pmem|\
+    t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
+    t3-tools|t3-before|t3-goal|t3-after|t3-namespaces|t3-pmem|\
     t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
