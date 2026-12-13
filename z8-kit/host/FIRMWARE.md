@@ -19,43 +19,49 @@
 
 | SoftPaq | 内容 | SHA-256 |
 |---|---|---|
-| [SP113620](https://ftp.hp.com/pub/softpaq/sp113501-114000/sp113620.html) | 模块固件 `1.2.0.5446` Rev.A，2021-05-04。解出 `fw_ekvb0_1.2.0.5446_rel.bin` 和 `Readme.txt` | `4ceb08b58866c6d59e4c7c31885335d339ae7fe5ecc55622e95634877b92083d` |
+| [SP113620](https://ftp.hp.com/pub/softpaq/sp113501-114000/sp113620.html) | 模块固件 `1.2.0.5446` Rev.A，2021-05-04。解出 `fw_ekvb0_1.2.0.5446_rel.bin`（266,240 字节，SHA-256 `bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd`）和 `Readme.txt` | `4ceb08b58866c6d59e4c7c31885335d339ae7fe5ecc55622e95634877b92083d` |
 | [SP113618](https://ftp.hp.com/pub/softpaq/sp113501-114000/sp113618.html) | 管理工具 `01.00.00.3515`，含 UEFI Shell 用的 `ipmctl.efi` 和 Windows 安装包 | `83239232ed855589b24f3a05f77c562c1a3358b7a42a5db759485575756b9f9b` |
 
-SP113620 的说明没有列 BIOS 前置条件；白皮书的最低组合是 BIOS 2.35。只有走 Windows、Linux 或 UEFI Shell 时才需要 SP113618，F10 方式只要固件文件。 [HP 安全公告 HPSBHF03738](https://support.hp.com/us-en/document/ish_4396586-4396613-16/hpsbhf03738)
+SP113620 的说明没有列 BIOS 前置条件；白皮书的最低组合是 BIOS 2.35。SP113620 是内含 CAB 的自解压程序，Linux 下用 `cabextract` 或 `7z` 可直接解开，2026-12-13 实际解出并核对了上面两个校验值。F10 方式只要固件文件；Linux 用本机已装的 `ipmctl` 3.x；只有走 Windows 或 UEFI Shell 时才需要 SP113618。 [HP 安全公告 HPSBHF03738](https://support.hp.com/us-en/document/ish_4396586-4396613-16/hpsbhf03738)
 
-**做法。** 时机是 T3 插回模块之后、提交 goal 之前，此时模块里没有数据。
+**做法。** 时机是 T3 插回模块之后、提交 goal 之前，此时模块里没有数据。12 条都插着，用 Linux 的 `ipmctl` 做，不必拔条。
 
 1. **不为固件卡住 T3。** 这批模块在到货版本下已能启动并映射。量产固件能否写进样品条没有任何一方背书，被拒就保留到货版本，把 FW 诊断结果和 T3 的写读校验记入基线。
-2. **先只插一条试。** 把 `fw_ekvb0_1.2.0.5446_rel.bin` 拷到 FAT32 U 盘。只插一条 PMem 开机，进 F10 的 `Advanced → NVDIMM Management → Update Firmware on NVDIMMs`，选 U 盘和固件文件。界面会显示固件已暂存及写入的版本，再按提示断电重启。回到 NVDIMM 列表确认版本变为 `01.02.00.5446`。两种料号各试一条。
-3. **再插齐其余模块，同样操作一次。** F10 方式对当前插着的全部模块一起暂存。固件在断电重启后才生效；启动新固件失败时模块回退到原版本。
-4. **需要逐条控制或先做只读校验时用 `ipmctl`。** `load -source 文件 -examine -dimm` 只校验镜像与模块是否匹配，不写入；加 `-dimm ID` 可只写一条。Linux 的 3.x 写 100 系列偏慢时加 `-lpmb`。Linux 的 `ipmctl` 在本机不可用时，用 SP113618 的 `ipmctl.efi` 从 UEFI Shell U 盘执行同样的命令。走 Shell 时先把固件拷到 U 盘根目录并改成短文件名，如 `cp fw_ekvb0_1.2.0.5446_rel.bin fs0:\pmem5446.bin`：T1 刷 ME 时，同一个 Shell 打不开带多个点的长文件名，原因没有查实，短文件名可用。
+2. **只读校验。** 下载 SP113620，核对包和镜像两个校验值，再让每条模块回答是否接受这份镜像。这一步不写模块。
+
+    ```bash
+    bash host/run-step.sh t3-fw-check
+    ```
+
+3. **两种料号各先写一条。** 12 条都通过校验后，先暂存到一条 `NMA1XBD128GQS`（任选一条 5310 的，下面以 `0x0001` 为例，ID 以 `show -dimm` 列出的为准）和那条 `NMA1XXD128GQS`（本机是 `0x1111`）。命令结束时会列出各条的 `StagedFwVersion`。随后 `sudo poweroff`，等机器完全断电再按电源键开机，回临时系统用 `sudo ipmctl show -dimm -firmware` 核这两条的 `ActiveFwVersion` 变为 `01.02.00.5446`。
+
+    ```bash
+    bash host/run-step.sh t3-fw-load 0x0001,0x1111
+    ```
+
+4. **再写其余模块。** 不带参数是全部模块，已是 5446 的两条会被再暂存一次同版镜像。同样断电再开机后核版本，并跑 `sudo ipmctl start -diagnostic FW`。
+
+    ```bash
+    bash host/run-step.sh t3-fw-load
+    ```
+
+`ipmctl` 的手册不建议只更新部分模块，理由是会让系统处于混版状态。本机到货就是三个版本混用，先写两条只是把样品条的风险限制在两条以内。
+
+以下几点读自本机所用 `ipmctl` 03.00.00.0485 的手册页和源码（`DcpmPkg/cli/LoadCommand.c`、`DcpmPkg/driver/Protocol/Driver/NvmDimmConfig.c` 的 `ValidateImageVersion`、`DcpmPkg/common/NvmStatus.uni`）：
+
+- `-examine` 比对产品号、版本号、安全版本号、构建号、固件接口版本和控制器修订号，返回镜像版本，不向模块写入。镜像签名由模块在暂存时自己校验，所以校验通过后暂存仍可能被拒，提示 `FW Update authentication failure` 或 `Failed to validate and stage firmware image`。
+- 升级不询问；只有降级才逐条要求确认。镜像与模块同版时不拒绝。
+- 一条模块已暂存过镜像时再次写入会被拒，提示断电重启后才能再暂存。
+- 新固件在断电重启后生效。结果在 `show -dimm -firmware` 里是 `Update loaded successfully`，或 `Update failed to load, fell back to previous firmware`，后者表示模块退回了原版本。
+- 上游说明里“加 `-lpmb` 加快 100 系列更新”那一条写的是 02.00.00.x；3.x 的默认传输方式没有说明。本机先用默认方式，耗时记入日志。
+
+**备选的 F10 方式。** 把 `fw_ekvb0_1.2.0.5446_rel.bin` 拷到 FAT32 U 盘，进 F10 的 `Advanced → NVDIMM Management → Update Firmware on NVDIMMs`，选 U 盘和固件文件。它对当前插着的全部模块一起暂存，要逐条控制就得先拔条。Linux 的 `ipmctl` 在本机不可用时，也可用 SP113618 的 `ipmctl.efi` 从 UEFI Shell 执行同样的 `load` 命令；走 Shell 时先把固件拷到 U 盘根目录并改成短文件名，如 `cp fw_ekvb0_1.2.0.5446_rel.bin fs0:\pmem5446.bin`：T1 刷 ME 时，同一个 Shell 打不开带多个点的长文件名，原因没有查实，短文件名可用。
 
 镜像文件名里的 `ekvb0` 是它面向的控制器版本。某条模块拒收时记下提示原文，HP 的包里没有别的镜像可换。
 
 能查到的 100 系列版本都在 `01.02.00` 分支，末四位越大越新：5355、5360、5367、5375（2019-07）、5395（2019-12）、5417、5435（2020-04）、5444、5446（最后一版）。本机的 5310 和 5386 没有查到公开发布记录。
 
-[HP Optane 白皮书的 F10、UEFI Shell 和 Linux 步骤](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=8) · [Intel 固件获取与更新](https://www.intel.com/content/www/us/en/support/articles/000032996/memory-and-storage/intel-optane-persistent-memory.html) · [ipmctl 上游说明](https://github.com/intel/ipmctl#workarounds)
-
-```bash
-sudo ipmctl show -dimm
-sudo ipmctl show -d PartNumber,SerialNumber,DeviceLocator -dimm
-sudo ipmctl show -dimm -firmware
-sudo ipmctl start -diagnostic FW
-```
-
-确需更新时，在 [PMem 配置](PMEM.md) 的 F10 临时解冻后、提交 App Direct goal 前操作。先选一条与镜像匹配的 DIMM，将占位符换成实际 ID 和文件路径。`-examine` 验镜像并显示版本。通过后执行第二条 `load` 写入待生效区，核 `StagedFWVersion`。完全关机再开机，核 `ActiveFWVersion` 和该模块健康。首条通过后再对其余匹配模块逐一应用同样步骤。旧模块若 `Locked`，按原厂解锁流程处理。 [ipmctl 固件命令](https://docs.pmem.io/ipmctl-user-guide/support-and-maintenance/version-and-firmware)
-
-```bash
-fw=/absolute/path/to/REPLACE_VENDOR_IMAGE.bin
-dimm=0xREPLACE
-sudo ipmctl load -source "$fw" -examine -dimm "$dimm"
-sudo ipmctl load -source "$fw" -dimm "$dimm"
-sudo ipmctl show -dimm -firmware
-# 关机再开机后重新确认。
-sudo ipmctl show -dimm -firmware
-sudo ipmctl start -diagnostic FW
-```
+[HP Optane 白皮书的 F10、UEFI Shell 和 Linux 步骤](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=8) · [Intel 固件获取与更新](https://www.intel.com/content/www/us/en/support/articles/000032996/memory-and-storage/intel-optane-persistent-memory.html) · [ipmctl 固件命令](https://docs.pmem.io/ipmctl-user-guide/support-and-maintenance/version-and-firmware) · [ipmctl 上游说明](https://github.com/intel/ipmctl#workarounds) · [Ubuntu 的 ipmctl 源码包](https://archive.ubuntu.com/ubuntu/pool/universe/i/ipmctl/ipmctl_03.00.00.0485.orig.tar.gz)
 
 ## T4. P4618、D4800X 与 HC620
 
