@@ -24,7 +24,15 @@
 
 SP113620 的说明没有列 BIOS 前置条件；白皮书的最低组合是 BIOS 2.35。SP113620 是内含 CAB 的自解压程序，Linux 下用 `cabextract` 或 `7z` 可直接解开，2026-12-13 实际解出并核对了上面两个校验值。F10 方式只要固件文件；Linux 用本机已装的 `ipmctl` 3.x；只有走 Windows 或 UEFI Shell 时才需要 SP113618。 [HP 安全公告 HPSBHF03738](https://support.hp.com/us-en/document/ish_4396586-4396613-16/hpsbhf03738)
 
-**做法。** 时机是 T3 插回模块之后、提交 goal 之前，此时模块里没有数据。12 条都插着，用 Linux 的 `ipmctl` 做，不必拔条。
+**本机结果（2026-12-13）。** 十二条现在都是 `01.02.00.5446`。经过如下。
+
+- `t3-fw-check`：十二条都回答 `Valid`。
+- Linux 下 `t3-fw-load` 写全部模块：原固件 5355 的 `0x0111` 和 `0x1001` 暂存成功；九条 5310 和一条 5386 都报 `Error 270 - One or more PMem modules are busy`，没有写入任何内容。当时 `sudo ipmctl show -d ARSStatus -dimm` 十二条都是 `Completed`，单独对两条重试结果相同，加 `-lpmb` 也失败（提示原文没有记下）。按源码，这个错误是模块对更新命令连续十次回答忙；这两种固件为什么这样回答，没有查到依据。
+- 改在 F10 的 `Update Firmware on NVDIMMs` 里刷，断电重启后十二条都换成了 5446。
+
+所以对到货固件不是公开版本的模块，直接走下面的 F10 方式；Linux 的两步留作只读校验和对公开版本固件的写入。
+
+**做法。** 时机是 T3 插回模块之后、提交 goal 之前，此时模块里没有数据。12 条都插着，不必拔条。
 
 1. **不为固件卡住 T3。** 这批模块在到货版本下已能启动并映射。量产固件能否写进样品条没有任何一方背书，被拒就保留到货版本，把 FW 诊断结果和 T3 的写读校验记入基线。
 2. **只读校验。** 下载 SP113620，核对包和镜像两个校验值，再让每条模块回答是否接受这份镜像。这一步不写模块。
@@ -55,7 +63,7 @@ SP113620 的说明没有列 BIOS 前置条件；白皮书的最低组合是 BIOS
 - 新固件在断电重启后生效。结果在 `show -dimm -firmware` 里是 `Update loaded successfully`，或 `Update failed to load, fell back to previous firmware`，后者表示模块退回了原版本。
 - 上游说明里“加 `-lpmb` 加快 100 系列更新”那一条写的是 02.00.00.x；3.x 的默认传输方式没有说明。本机先用默认方式，耗时记入日志。
 
-**备选的 F10 方式。** 把 `fw_ekvb0_1.2.0.5446_rel.bin` 拷到 FAT32 U 盘，进 F10 的 `Advanced → NVDIMM Management → Update Firmware on NVDIMMs`，选 U 盘和固件文件。它对当前插着的全部模块一起暂存，要逐条控制就得先拔条。Linux 的 `ipmctl` 在本机不可用时，也可用 SP113618 的 `ipmctl.efi` 从 UEFI Shell 执行同样的 `load` 命令；走 Shell 时先把固件拷到 U 盘根目录并改成短文件名，如 `cp fw_ekvb0_1.2.0.5446_rel.bin fs0:\pmem5446.bin`：T1 刷 ME 时，同一个 Shell 打不开带多个点的长文件名，原因没有查实，短文件名可用。
+**F10 方式。** 固件文件要放在 BIOS 读得到的 FAT32 文件系统上：SanDisk 验机盘的 EFI 分区即可，`sudo cp ~/z8-pmem-firmware/fw*.bin /boot/efi/`，也可以用单独的 FAT32 U 盘。`sudo poweroff`，完全断电后开机进 F10 的 `Advanced → NVDIMM Management → Update Firmware on NVDIMMs`，选文件系统和固件文件，界面列出各条暂存的版本后选 `Yes` 断电重启。回到系统用 `sudo ipmctl show -dimm -firmware` 核版本。它对当前插着的全部模块一起暂存，要逐条控制就得先拔条。Linux 的 `ipmctl` 在本机不可用时，也可用 SP113618 的 `ipmctl.efi` 从 UEFI Shell 执行同样的 `load` 命令；走 Shell 时先把固件拷到 U 盘根目录并改成短文件名，如 `cp fw_ekvb0_1.2.0.5446_rel.bin fs0:\pmem5446.bin`：T1 刷 ME 时，同一个 Shell 打不开带多个点的长文件名，原因没有查实，短文件名可用。
 
 镜像文件名里的 `ekvb0` 是它面向的控制器版本。某条模块拒收时记下提示原文，HP 的包里没有别的镜像可换。
 
