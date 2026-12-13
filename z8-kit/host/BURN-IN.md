@@ -241,6 +241,8 @@ bash host/run-step.sh t2-ddr4 0
 
 1. T2 通过后关机断电。DDR4 留在原位，往 CPU0 和 CPU1 各自的 DIMM 2/4/6/7/9/11 加 PMem。这批模块带着原来的 Memory Mode 配置，首次混插开机时内存总量可能是 PMem 容量；goal 生效后再跑 Memtest86+。打开 [T3 的 App Direct 操作](PMEM.md#t3-配置-app-direct)，依次做 F10 查条与临时解冻、Linux 盘点和提交 App Direct goal、重启核对两路 region。再用 Memtest86+ 复测混插 DDR4 至少一个完整 pass。回 SanDisk 上的临时系统切 namespace，使用下面的诊断和写读校验验 PMem。
 
+**本机记录（2026-12-13）。** 装上 PMem 后每次开机 POST 都停在 `Memory Initialization Warning. Warning 89-2 occurred on CPU1-DIMM4 during memory initialization`，按 Enter 可继续。CPU1-DIMM4 是后补的那条 `NMA1XXD128GQS`（`0x1111`），首次进 F10 时它的 Volatile Size 是 0 GB，`ipmctl` 还在它上面读到一条来历不明的旧 goal。HP 的手册和 Intel 公开的头文件里都没有查到 89-2 的含义。刷完固件后的那次开机仍出现。待办：App Direct goal 生效后看它是否消失，仍在就对这一条单独排查。
+
 ```bash
 bash host/run-step.sh t3-pmem
 ```
