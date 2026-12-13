@@ -94,7 +94,10 @@ bash host/run-step.sh t3-after
 
   `ControllerRevisionID`、`FWAPIVersion`、`ModesSupported`、`SecurityCapabilities` 两条相同，固件都是 5446。其余十条的 `SubsystemRevisionID` 待核：`sudo ipmctl show -d SubsystemRevisionID -dimm`。
 - **判断。** 从装上那天起 BIOS 只在这一条上报警告，从不处理它的配置请求，刷固件和清配置都不改变。推断是 BIOS 不接受这一版硬件参与配置；警告码的含义没有查到，槽位故障还没有排除。
-- **下一步。** 关机断电，把 CPU1 的 DIMM4 和 DIMM6 两条 PMem 对调，开机看警告报在哪个槽。跟着模块走，就换一条 `NMA1XBD128GQS`；留在 DIMM4，就查槽位。
+- **决定（2026-12-13）：等替换件。** 等一条 `NMA1XBD128GQS` 换回来。到货前 CPU1 的 PMem 保持未配置，T3 余下步骤暂停，先做 T4 和 T5；每次开机在警告屏按 Enter。
+- **替换前可做的验证。** 关机断电，把 CPU1 的 DIMM4 和 DIMM6 两条 PMem 对调，开机看警告报在哪个槽。跟着模块走，问题在模块；留在 DIMM4，就查槽位，换模块没有用。
+- **没有采用的退路：拔掉它，CPU1 用五条。** `ipmctl` 的默认交错表只有 6、4、3、2、1 条这几种宽度，每次取能匹配的最宽一组。缺 `0x1111` 时预期得到两个 region：`0x1001`、`0x1021`、`0x1101`、`0x1121` 四条一组约 504 GiB，`0x1011` 单独约 126 GiB。这是按源码推出的预期，本机没有试；BIOS 把模块判为 population violation 时，交错的 goal 不会纳入它们。 [ipmctl 默认交错表](https://github.com/intel/ipmctl/blob/v03.00.00.0485/DcpmPkg/driver/Utils/ProcessorAndTopologyInfo.c) · [选组逻辑](https://github.com/intel/ipmctl/blob/v03.00.00.0485/DcpmPkg/driver/Utils/Interleave.c)
+- **布局只有两种。** `PersistentMemoryType` 只有 `AppDirect`（一路上尽量宽地交错）和 `AppDirectNotInterleaved`（每条单独一个 region），不能指定“两条一组加四条一组”。模型卷和 kmem 都从六条交错的 region 里切，读写摊到六条、六个通道，以后改大小只动 `ndctl`。
 - **不能只配五条。** `create -goal -dimm` 的模块列表必须覆盖该 socket 的全部模块，或覆盖全部未配置的模块；另两种情形只适用于 100% Memory Mode 和不交错的 App Direct。那一条留在槽里，CPU1 就配不成交错的 App Direct。 [ipmctl create -goal](https://docs.pmem.io/ipmctl-user-guide/provisioning/create-memory-allocation-goal)
 
 region 是 BIOS 划出来的一大段空间，namespace 是 Linux 在这段空间里切出的一块。用 `ipmctl show -region` 的 `SocketID` 和 `ndctl` 的映射信息区分两个 socket，抄下各自的 region ID。新装每路取 258 GiB，能整除 12 MiB，也能整除 2 GiB。Linux 7.0 裸机通常选 2 GiB 热插拔块，但架构代码还看物理地址、固件建议或覆盖值；以 sysfs 为准。namespace 长度对齐只有在起点也对齐时才保证下一个边界对齐，devdax 自身数据偏移还可能改变实际映射。看每个 region 的对齐要求和 `available_size`，以实机返回为准。已有 namespace 时先核用途，切勿重复创建。 [ndctl 参数与对齐](https://docs.pmem.io/ndctl-user-guide/ndctl-man-pages/ndctl-create-namespace)
