@@ -77,6 +77,26 @@ bash host/run-step.sh t3-after
 
 成功时同时满足两项。`show -goal` 无待处理请求，`show -region` 有两路状态健康的 App Direct 区域。每路装入标称 768 GiB，HP 给出的模块报告容量约少 2%，region 还受对齐影响。两边容量应相近，并与 `show -memoryresources` 的整机 App Direct 总量相符。若 goal 仍为 `New` 或显示 `Failed`，或只看到一边，先保存日志、检查 F10、DIMM、锁状态和固件，待修复后再切 namespace。把 `pmem-before.log` 和 `pmem-after.log` 一并留存。接着从 F9 进 Ventoy，选 Memtest86+ 做混插后的一个完整 pass，再回到 SanDisk 上的临时系统，确认两路 region 仍在，继续切 namespace。 [HP Z8 G4 QuickSpecs，第 15 页](https://h30434.www3.hp.com/psg/attachments/psg/Business-PC-Workstation-POS/44704/1/Z8%20G4%20Quickspecs%20v67.pdf#page=15)
 
+**本机 2026-12-13 的结果：CPU0 生效，CPU1 没有生效。T3 停在这里，等 CPU1-DIMM4 那条模块处理完。**
+
+- **CPU0。** 一个 756 GiB 的 App Direct region，`Healthy`；`ndctl` 里是 `region0`，`numa_node` 0，`target_node` 2，还没有 namespace。
+- **CPU1。** `show -a -goal` 只剩 `0x1111` 一条，`Status=New`，即 BIOS 没有处理它的请求。`ipmctl start -diagnostic` 的 Config 项 `Failed`：`0x1001`、`0x1011`、`0x1021`、`0x1101`、`0x1121` 报 `BIOS could not apply the configuration goal`，附 `COUT table status: (2 [CIN_MISSING_IN_ONE_OR_MORE_PMEM_MODULES])` 和 `Interleave change table 1 status: (9)`；`0x1111` 报 `is not configured`。Quick、Security、FW 三项都是 `Ok`。六条做一个交错集，BIOS 缺一条的配置输入就整组拒绝。
+- **POST。** 先弹 `NVDimm Management Driver Returned An Error`，正文是 `NVDIMMs are present with inaccessible capacity. They may need to be reconfigured.`；HP 白皮书对这句的解释是硬件容量没有全部可用，处理办法是重新配置。随后的警告列表见 [验机手册的本机记录](BURN-IN.md#t3-pmem-100app-direct-的专用检查)。 [HP 白皮书，第 19 页](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=19)
+- **清配置没有用。** 执行 `sudo ipmctl delete -dimm 0x1111 -pcd Config`，再 `t3-goal`、重启，结果和上面完全相同。
+- **`0x1111` 是另一版硬件。** `ipmctl show -a -dimm` 逐项对比 `0x1111` 和同路的 `0x1101`：
+
+  | | `0x1111`（CPU1-DIMM4） | `0x1101`（CPU1-DIMM6） |
+  |---|---|---|
+  | `PartNumber` | `NMA1XXD128GQS` | `NMA1XBD128GQS` |
+  | `SubsystemRevisionID` | `0x0016` | `0x0018` |
+  | `ManufacturingDate` | 18-20 | 18-34 |
+  | `ConfigurationStatus` | `Not configured` | `Failed - Bad configuration` |
+
+  `ControllerRevisionID`、`FWAPIVersion`、`ModesSupported`、`SecurityCapabilities` 两条相同，固件都是 5446。其余十条的 `SubsystemRevisionID` 待核：`sudo ipmctl show -d SubsystemRevisionID -dimm`。
+- **判断。** 从装上那天起 BIOS 只在这一条上报警告，从不处理它的配置请求，刷固件和清配置都不改变。推断是 BIOS 不接受这一版硬件参与配置；警告码的含义没有查到，槽位故障还没有排除。
+- **下一步。** 关机断电，把 CPU1 的 DIMM4 和 DIMM6 两条 PMem 对调，开机看警告报在哪个槽。跟着模块走，就换一条 `NMA1XBD128GQS`；留在 DIMM4，就查槽位。
+- **不能只配五条。** `create -goal -dimm` 的模块列表必须覆盖该 socket 的全部模块，或覆盖全部未配置的模块；另两种情形只适用于 100% Memory Mode 和不交错的 App Direct。那一条留在槽里，CPU1 就配不成交错的 App Direct。 [ipmctl create -goal](https://docs.pmem.io/ipmctl-user-guide/provisioning/create-memory-allocation-goal)
+
 region 是 BIOS 划出来的一大段空间，namespace 是 Linux 在这段空间里切出的一块。用 `ipmctl show -region` 的 `SocketID` 和 `ndctl` 的映射信息区分两个 socket，抄下各自的 region ID。新装每路取 258 GiB，能整除 12 MiB，也能整除 2 GiB。Linux 7.0 裸机通常选 2 GiB 热插拔块，但架构代码还看物理地址、固件建议或覆盖值；以 sysfs 为准。namespace 长度对齐只有在起点也对齐时才保证下一个边界对齐，devdax 自身数据偏移还可能改变实际映射。看每个 region 的对齐要求和 `available_size`，以实机返回为准。已有 namespace 时先核用途，切勿重复创建。 [ndctl 参数与对齐](https://docs.pmem.io/ndctl-user-guide/ndctl-man-pages/ndctl-create-namespace)
 
 ```bash
