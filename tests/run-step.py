@@ -71,7 +71,8 @@ esac
                        .replace("/sys/class/hwmon/", f"{root}/hwmon/")
                        .replace("/etc/z8-cpu-power.env", f"{root}/etc/z8-cpu-power.env")
                        .replace("/etc/systemd/system/", f"{root}/etc/systemd/system/")
-                       .replace("/usr/local/libexec/", f"{root}/libexec/"))
+                       .replace("/usr/local/libexec/", f"{root}/libexec/")
+                       .replace("/dev/tty", f"{root}/tty").replace("/usr/bin/fio", f"{fake_bin}/fio"))
     disks = [diskdir / f"nvme-{name}" for name in ("P4618-a", "P4618-b", "D4800X")]
     for disk in disks:
         disk.touch()
@@ -166,6 +167,81 @@ ata-HC620-1
     result = run("t4-hdd-start", target=fixture)
     assert result.returncode == 2 and "Found 6 host-managed 14 TB SATA drives" in result.stdout, result.stdout
     assert (root / "smartctl.log").read_text().splitlines() == started
+
+    # The PMem steps wrap the long command blocks of the manual.
+    for tool in ("ipmctl", "ndctl", "modprobe"):
+        stub(fake_bin / tool, f'printf "{tool} %s\\n" "$*" | tee -a "$Z8_FIXTURE/pmem.log"')
+    stub(fake_bin / "apt-get", 'printf "%s\\n" "$*" >> "$Z8_FIXTURE/apt.log"')
+    stub(fake_bin / "curl", '[[ "$1 $2 $3 $4" == "--fail --location --show-error --output" ]]\n'
+                             'echo deb > "$5"; echo "$6" >> "$Z8_FIXTURE/curl.log"')
+    stub(fake_bin / "sha256sum", '[[ "$1" == -c ]]; cat >> "$Z8_FIXTURE/sums.log"; [[ ! -e "$Z8_FIXTURE/bad-sum" ]]')
+    stub(fake_bin / "fio", 'if [[ "$1" == --enghelp ]]; then printf "libpmem\\ndev-dax\\nsync\\n"; exit; fi\n'
+                            '[[ "$1" == --readonly ]]; printf "%s\\n" "$*" >> "$Z8_FIXTURE/fio.log"')
+    debs = [f"{name}_03.00.00.0485-1build1_{arch}.deb"
+            for name, arch in (("ipmctl", "amd64"), ("libipmctl5", "amd64"), ("libipmctl-common", "all"))]
+    # A package that fails its checksum is never installed.
+    (root / "bad-sum").touch()
+    result = run("t3-tools", target=fixture)
+    assert result.returncode != 0 and "ipmctl version" not in result.stdout, result.stdout
+    assert not any("ipmctl" in line for line in (root / "apt.log").read_text().splitlines())
+    (root / "bad-sum").unlink()
+    (root / "apt.log").unlink()
+    (root / "sums.log").unlink()
+    (root / "curl.log").unlink()
+    result = run("t3-tools", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "apt.log").read_text().splitlines() == [
+        "update", "install curl ndctl daxctl fio jq dmsetup xfsprogs rasdaemon stressapptest",
+        "install " + " ".join(f"./{deb}" for deb in debs)], (root / "apt.log").read_text()
+    assert (root / "curl.log").read_text().splitlines() == [
+        f"https://archive.ubuntu.com/ubuntu/pool/universe/i/ipmctl/{deb}" for deb in debs]
+    assert [line.split()[1] for line in (root / "sums.log").read_text().splitlines()] == debs
+    assert all((root / "z8-ipmctl-packages" / deb).read_text() == "deb\n" for deb in debs)
+    assert "\nipmctl version\n" in result.stdout and "\nlibpmem\ndev-dax\n" in result.stdout, result.stdout
+
+    pmem = root / "pmem.log"
+    pmem.unlink()
+    result = run("t3-before", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = ["modprobe nfit", "ipmctl show -units GiB -socket", "ipmctl show -topology", "ipmctl show -dimm",
+              "ipmctl show -dimm -firmware", "ipmctl show -memoryresources", "ipmctl show -region",
+              "ipmctl show -a -goal", "ndctl list -N"]
+    assert pmem.read_text().splitlines() == before
+    saved = (root / "z8-burnin/pmem-before.log").read_text()
+    assert all(f"\n{line}\n" in saved for line in before[1:]) and "modprobe" not in saved, saved
+
+    # The goal's preview and question bypass the log pipe; the resulting goal is logged.
+    pmem.unlink()
+    (root / "tty").write_text("y\n")
+    result = run("t3-goal", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pmem.read_text().splitlines() == [
+        "ipmctl create -goal MemoryMode=0 PersistentMemoryType=AppDirect", "ipmctl show -a -goal"]
+    assert (root / "tty").read_text() == "ipmctl create -goal MemoryMode=0 PersistentMemoryType=AppDirect\n"
+    assert "\nipmctl create -goal" not in result.stdout and "\nipmctl show -a -goal\n" in result.stdout
+
+    pmem.unlink()
+    result = run("t3-after", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    after = ["ipmctl show -a -goal", "ipmctl show -units GiB -socket", "ipmctl show -memoryresources",
+             "ipmctl show -region", "ipmctl start -diagnostic"]
+    assert pmem.read_text().splitlines() == after + ["ndctl list -Ruv", "ndctl list -N", "ndctl list -RMC"]
+    saved = (root / "z8-burnin/pmem-after.log").read_text()
+    assert all(f"\n{line}\n" in saved for line in after) and "ndctl" not in saved, saved
+
+    pmem.unlink()
+    for arguments in (("region0",), ("region0", "region0"), ("region0", "regionX"), ("0", "1")):
+        result = run("t3-namespaces", *arguments, target=fixture)
+        assert result.returncode == 2 and "Pass the region of socket 0" in result.stdout, result.stdout
+    assert not pmem.exists()
+    result = run("t3-namespaces", "region2", "region0", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pmem.read_text().splitlines() == [
+        "ndctl create-namespace -r region2 -m fsdax -s 258G --align=2M --map=dev --name=z8-model0",
+        "ndctl create-namespace -r region0 -m fsdax -s 258G --align=2M --map=dev --name=z8-model1",
+        "ndctl create-namespace -r region2 -m devdax --align=2M --name=z8-tier0",
+        "ndctl create-namespace -r region0 -m devdax --align=2M --name=z8-tier1",
+        "ndctl list -RNXu"]
 
     net = root / "net"
     nic = net / "enp1s0"
