@@ -94,7 +94,8 @@ bash host/run-step.sh t3-after
 
   `ControllerRevisionID`、`FWAPIVersion`、`ModesSupported`、`SecurityCapabilities` 两条相同，固件都是 5446。其余十条的 `SubsystemRevisionID` 待核：`sudo ipmctl show -d SubsystemRevisionID -dimm`。
 - **判断。** 从装上那天起 BIOS 只在这一条上报警告，从不处理它的配置请求，刷固件和清配置都不改变。推断是 BIOS 不接受这一版硬件参与配置；警告码的含义没有查到，槽位故障还没有排除。
-- **决定（2026-12-13）：等替换件。** 等一条 `NMA1XBD128GQS` 换回来。到货前 CPU1 的 PMem 保持未配置，T3 余下步骤暂停，先做 T4 和 T5；每次开机在警告屏按 Enter。
+- **决定：等替换件，验机整体暂停。** 等一条 `NMA1XBD128GQS` 换回来，预计 2026-12-19 前后到。2026-12-15 定下到货前不再推进，T4 余下的 NVMe 部分和 T5 也留到之后。CPU1 的 PMem 保持未配置，期间开机仍要在警告屏按 Enter。
+- **到货后从这里接着做。** 关机断电，把 CPU1-DIMM4 换成新条。开机看 `89-2` 是否消失，进 F10 把解冻次数重新设为 5。回临时系统跑 `t3-before`：新条的固件不是 `01.02.00.5446` 就先按[固件手册](FIRMWARE.md#t3-pmem-100)在 F10 刷到一致，`show -goal` 列出旧请求就先删。然后 `t3-goal`、重启、`t3-after`，两路各有一个约 756 GiB 的健康 region 再切 namespace。
 - **替换前可做的验证。** 关机断电，把 CPU1 的 DIMM4 和 DIMM6 两条 PMem 对调，开机看警告报在哪个槽。跟着模块走，问题在模块；留在 DIMM4，就查槽位，换模块没有用。
 - **没有采用的退路：拔掉它，CPU1 用五条。** `ipmctl` 的默认交错表只有 6、4、3、2、1 条这几种宽度，每次取能匹配的最宽一组。缺 `0x1111` 时预期得到两个 region：`0x1001`、`0x1021`、`0x1101`、`0x1121` 四条一组约 504 GiB，`0x1011` 单独约 126 GiB。这是按源码推出的预期，本机没有试；BIOS 把模块判为 population violation 时，交错的 goal 不会纳入它们。 [ipmctl 默认交错表](https://github.com/intel/ipmctl/blob/v03.00.00.0485/DcpmPkg/driver/Utils/ProcessorAndTopologyInfo.c) · [选组逻辑](https://github.com/intel/ipmctl/blob/v03.00.00.0485/DcpmPkg/driver/Utils/Interleave.c)
 - **布局只有两种。** `PersistentMemoryType` 只有 `AppDirect`（一路上尽量宽地交错）和 `AppDirectNotInterleaved`（每条单独一个 region），不能指定“两条一组加四条一组”。模型卷和 kmem 都从六条交错的 region 里切，读写摊到六条、六个通道，以后改大小只动 `ndctl`。
