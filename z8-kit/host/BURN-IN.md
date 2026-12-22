@@ -243,6 +243,10 @@ bash host/run-step.sh t2-ddr4 0
 
 **混插后的 Memtest86+ 跑满 2 个 pass。** 第 1 个 pass 是快筛，它把每个测试项的迭代次数减到三分之一，第 2 个才是完整的一遍。UEFI 启动时 Memtest86+ 只取普通内存和 ACPI 可回收内存，不测也不写 App Direct 的地址范围，界面上的容量应是约 192 GiB。T2 那一轮 4 个 pass 用了 4 小时 17 分钟，按这个比例，2 个 pass 不到两小时。进去之前同样在 F10 关 Turbo、把风扇最低转速调到 100，跑完改回。 [第一个 pass 的迭代次数](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/main.c#L756-L759) · [UEFI 内存类型](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/boot/efisetup.c#L724-L738)
 
+**本机改用 Linux 压测复查（2026-12-22 决定）。** 现场没有 Ventoy 盘，混插后的 Memtest86+ 先不跑。T2 的 4 个 pass 是在插 PMem 之前做的，插上之后每个通道多了一条 PMem，所以 DDR4 仍要复查一次：kmem 上线后执行 `t2-ddr4 0,1`，两小时，覆盖 192 GiB 里的 144 GiB，同时看 ECC 计数。这一轮有纠错或报错时，再补 Memtest86+。
+
+不带 Ventoy 也能启动 Memtest86+：Ubuntu 的 `memtest86+` 8.00-3 包自带 `/boot/mt86+x64` 和 GRUB 菜单项，菜单项的 ID 是 `memtest86+`。装过这个包的系统执行 `sudo grub-reboot memtest86+` 后重启，只有下一次开机进 Memtest86+。本机还没有这样启动过。 [Ubuntu 26.04 `memtest86+` 的文件列表](https://packages.ubuntu.com/resolute/amd64/memtest86+/filelist)
+
 **本机记录：POST 的内存警告已经消除（2026-12-22）。** 装上 PMem 后每次开机 POST 都报 `Memory Initialization Warning. Warning 89-2 occurred on CPU1-DIMM4 during memory initialization`；2026-12-13 下过 App Direct goal 后又多出四条 `Warning 17-A occurred on CPU1` 和两条 `Warning 17-10 occurred on CPU255`。按 Enter 都能继续进系统。把 CPU1-DIMM4 那条 `NMA1XXD128GQS` 换掉后 `89-2` 消失，重下 goal、CPU1 配通后 `17-A` 和 `17-10` 也消失。HP 的手册和 Intel 公开的头文件里都没有查到这三个码的含义。经过见 [App Direct 操作的本机结果](PMEM.md#3-重启回-xubuntu核对生效再切-namespace)。
 
 ```bash
