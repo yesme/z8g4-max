@@ -25,6 +25,9 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t3-volume                    Make the model volume from the two empty fsdax namespaces and mount it
   t3-verify                    Write and read back 400 GiB on that volume and both tier namespaces, erasing the latter
   t3-persist                   After a power cycle, check the test file, delete it and let systemd mount the volume
+  t3-kmem-setup                After t3-verify, turn both tier namespaces into slow memory from the next boot on
+  t3-kmem                      After that boot, check the slow memory, page demotion on each socket and the timing
+  t3-kmem-stress               Stress 128 GiB on each slow node for two hours
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
@@ -551,6 +554,56 @@ EOF
             sudo systemctl enable --now z8-pmem-model.service
             findmnt -M "$volume"
             ;;
+        t3-kmem-setup)
+            [[ -s "$evidence/burnin.sha256" ]] || fail 'Run t3-verify first; it needs the tier namespaces as devdax devices.'
+            names=$(named_namespaces .uuid z8-tier0 z8-tier1)
+            mapfile -t found <<< "$names"
+            grep -x CONFIG_MHP_MEMMAP_ON_MEMORY=y "/boot/config-$(uname -r)" ||
+                fail 'This kernel cannot keep the page descriptors of the slow memory on PMem.'
+            # I4 reads this copy of the UUIDs again.
+            sed -e "s/^Z8_DAX0_UUID=.*/Z8_DAX0_UUID=${found[0]}/" -e "s/^Z8_DAX1_UUID=.*/Z8_DAX1_UUID=${found[1]}/" \
+                host/pmem-kmem.env.example > "$HOME/z8-burnin/pmem-kmem.env"
+            sudo install -d -m 0755 /etc/z8-storage /etc/default/grub.d
+            sudo install -m 0600 "$HOME/z8-burnin/pmem-kmem.env" /etc/z8-storage/
+            sudo install -m 0755 host/pmem-kmem.sh host/pmem-device-wait.sh /usr/local/sbin/
+            sudo install -m 0644 host/systemd/z8-pmem-kmem.service /etc/systemd/system/
+            sudo install -m 0644 host/90-z8-tiering.conf.example /etc/sysctl.d/90-z8-tiering.conf
+            sudo install -m 0644 host/60-z8-pmem.cfg.example /etc/default/grub.d/60-z8-pmem.cfg
+            sudo update-grub
+            sudo systemctl daemon-reload
+            # Not --now: the conversion needs the boot parameters above.
+            sudo systemctl enable z8-pmem-kmem.service
+            ;;
+        t3-kmem)
+            sudo bash host/pmem-numa-report.sh
+            lsmem -o RANGE,SIZE,STATE,NODE,ZONES
+            sudo journalctl -k -b -g 'Demotion targets for Node' --no-pager || true
+            sudo journalctl -b -u z8-pmem-kmem.service -o short-monotonic --no-pager
+            systemctl is-active z8-pmem-kmem.service || fail 'The kmem service did not finish; its log is above.'
+            sudo daxctl list --devices
+            sysctl kernel.numa_balancing
+            for node in /sys/devices/system/node/node[0-9]*; do
+                [[ -n $(<"$node/cpulist") ]] || continue
+                node=${node##*/node}
+                sudo systemd-run --quiet --wait --pipe --collect -p MemoryMax=2G -p MemorySwapMax=0 \
+                    numactl --cpunodebind="$node" --membind="$node" python3 "$PWD/host/pmem-demotion-check.py" "$node"
+            done
+            printf '\n[Time to bring the slow memory online, every boot so far]\n'
+            sudo journalctl -u z8-pmem-kmem.service -g 'after [0-9]+s' --no-pager
+            ;;
+        t3-kmem-stress)
+            nodes=$(sudo daxctl list --devices | jq -er '[(if type == "array" then .[] else . end)
+                | select(.mode == "system-ram").target_node] | unique | join(",")')
+            [[ "$nodes" =~ ^[0-9]+,[0-9]+$ ]] || fail "Expected two slow nodes, found: ${nodes:-none}. Run t3-kmem first."
+            for node in ${nodes/,/ }; do
+                awk '$3 == "MemFree:" { ok = ($4 > 131072 * 1024) } END { exit !ok }' \
+                    "/sys/devices/system/node/node$node/meminfo" || fail "Node $node needs more than 131072 MiB free."
+            done
+            stress_with_ras numactl --interleave="$nodes" stressapptest -s 7200 -M 262144 -m 24 -W
+            for id in MediaTemperature PercentageRemaining; do sudo ipmctl show -sensor "$id"; done
+            sudo ipmctl show -error Thermal -dimm
+            sudo ipmctl show -error Media -dimm
+            ;;
         t3-pmem)
             sudo ipmctl show -units GiB -socket
             for id in topology dimm firmware memoryresources region sensor; do sudo ipmctl show "-$id"; done
@@ -750,7 +803,7 @@ step="${1:---help}"
 case "$step" in
     --help|-h) usage; exit 0 ;;
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
-    t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-pmem|\
+    t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;

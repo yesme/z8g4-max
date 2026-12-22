@@ -1,0 +1,1 @@
+GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} memhp_default_state=offline memory_hotplug.memmap_on_memory=on"
