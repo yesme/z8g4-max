@@ -168,7 +168,7 @@ bash host/run-step.sh t1-avx
 - **它是全核负载。** 默认开多核、并行模式，每个物理核各测一段内存；HT 伙伴线程默认不用。本机就是 52 个核同时在跑。只有个别测试项用单核，那时等待的核默认会被挂起。 [默认行为](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/README.md) · [等待的核默认挂起](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/config.c#L115)
 - **功耗不低。** 维护者在双路 Xeon E5-2667 v4 的 DL380 Gen9 上量到全部 16 核时整机平均约 260 W、峰值 280 W；四路的 R820 空闲约 120 W，长跑时 600 W 以上。没有 8269CY 或 Z8 G4 的数据。 [维护者的测量](https://github.com/memtest86plus/memtest86plus/discussions/12)
 - **本机的保护在这里都没有。** 165 W 的功耗上限和到 87 °C 自动停止都是 Linux 里的；界面上只显示一个 CPU 温度，未必是下风处的 CPU1。
-- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧；T3 混插 PMem 之后的那 1 个 pass 机箱里更热，尤其要调高。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
+- **做法**：进 Memtest86+ 之前在 F10 的 `Advanced → Performance Options` 关掉 Turbo，CPU 只跑 2.5 GHz 的基础频率。同一趟把 `Increase Idle Fan Speed (%)` 临时调到 100，这几个小时无人值守，噪音不要紧；T3 混插 PMem 之后的那 2 个 pass 机箱里更热，尤其要调高。四个 pass 跑完后把 Turbo 改回 Enable、风扇改回 30，再回 Linux。内存测试主要受内存速度限制，关掉 Turbo 后不会慢多少。
 - **头 10–15 分钟看界面上的温度。** 超过 75 °C 或一直在涨就按 Esc 退出，把风扇最低转速调高再跑。门槛比 87 °C 低，是给“显示的可能是 CPU0”留出余量。
 - **不想进 BIOS 时的替代办法**：启动时按 F1，少选一些参与测试的核，或把模式改成顺序。顺序模式每次只有一个核在跑，功耗最低，192 GiB 会慢很多。
 
@@ -239,9 +239,11 @@ bash host/run-step.sh t2-ddr4 0
 
 ## T3. PMem 100，App Direct 的专用检查
 
-1. T2 通过后关机断电。DDR4 留在原位，往 CPU0 和 CPU1 各自的 DIMM 2/4/6/7/9/11 加 PMem。这批模块带着原来的 Memory Mode 配置，首次混插开机时内存总量可能是 PMem 容量；goal 生效后再跑 Memtest86+。打开 [T3 的 App Direct 操作](PMEM.md#t3-配置-app-direct)，依次做 F10 查条与临时解冻、Linux 盘点和提交 App Direct goal、重启核对两路 region。再用 Memtest86+ 复测混插 DDR4 至少一个完整 pass。回 SanDisk 上的临时系统切 namespace，使用下面的诊断和写读校验验 PMem。
+1. T2 通过后关机断电。DDR4 留在原位，往 CPU0 和 CPU1 各自的 DIMM 2/4/6/7/9/11 加 PMem。这批模块带着原来的 Memory Mode 配置，首次混插开机时内存总量可能是 PMem 容量；goal 生效后再跑 Memtest86+。打开 [T3 的 App Direct 操作](PMEM.md#t3-配置-app-direct)，依次做 F10 查条与临时解冻、Linux 盘点和提交 App Direct goal、重启核对两路 region。再用 Memtest86+ 复测混插 DDR4，跑满 2 个 pass。回 SanDisk 上的临时系统切 namespace，使用下面的诊断和写读校验验 PMem。
 
-**本机记录（2026-12-13）。** 装上 PMem 后每次开机 POST 都停在 `Memory Initialization Warning. Warning 89-2 occurred on CPU1-DIMM4 during memory initialization`，按 Enter 可继续。CPU1-DIMM4 是后补的那条 `NMA1XXD128GQS`（`0x1111`），首次进 F10 时它的 Volatile Size 是 0 GB，`ipmctl` 还在它上面读到一条来历不明的旧 goal。HP 的手册和 Intel 公开的头文件里都没有查到 89-2 的含义。刷完固件后的那次开机仍出现。提交 App Direct goal 后它还在，同一屏又多出四条 `Warning 17-A occurred on CPU1` 和两条 `Warning 17-10 occurred on CPU255`，这两个码的含义同样没有查到；按 Enter 仍可进系统。CPU0 的 region 生效，CPU1 没有生效，经过和下一步见 [App Direct 操作的本机结果](PMEM.md#3-重启回-xubuntu核对生效再切-namespace)。T3 余下的步骤等 CPU1 配通后再做。
+**混插后的 Memtest86+ 跑满 2 个 pass。** 第 1 个 pass 是快筛，它把每个测试项的迭代次数减到三分之一，第 2 个才是完整的一遍。UEFI 启动时 Memtest86+ 只取普通内存和 ACPI 可回收内存，不测也不写 App Direct 的地址范围，界面上的容量应是约 192 GiB。T2 那一轮 4 个 pass 用了 4 小时 17 分钟，按这个比例，2 个 pass 不到两小时。进去之前同样在 F10 关 Turbo、把风扇最低转速调到 100，跑完改回。 [第一个 pass 的迭代次数](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/app/main.c#L756-L759) · [UEFI 内存类型](https://github.com/memtest86plus/memtest86plus/blob/23a5992cae/boot/efisetup.c#L724-L738)
+
+**本机记录：POST 的内存警告已经消除（2026-12-22）。** 装上 PMem 后每次开机 POST 都报 `Memory Initialization Warning. Warning 89-2 occurred on CPU1-DIMM4 during memory initialization`；2026-12-13 下过 App Direct goal 后又多出四条 `Warning 17-A occurred on CPU1` 和两条 `Warning 17-10 occurred on CPU255`。按 Enter 都能继续进系统。把 CPU1-DIMM4 那条 `NMA1XXD128GQS` 换掉后 `89-2` 消失，重下 goal、CPU1 配通后 `17-A` 和 `17-10` 也消失。HP 的手册和 Intel 公开的头文件里都没有查到这三个码的含义。经过见 [App Direct 操作的本机结果](PMEM.md#3-重启回-xubuntu核对生效再切-namespace)。
 
 ```bash
 bash host/run-step.sh t3-pmem
