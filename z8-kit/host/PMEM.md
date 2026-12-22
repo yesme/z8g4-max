@@ -139,7 +139,7 @@ for device in devices if isinstance(devices, list) else [devices]:
 PY
 ```
 
-上线后用 `lsmem` 核对，另外记下 memmap 占去的空间。`--map=dev` 给 fsdax 的页描述符约每路预留 4 GiB。块设备实际容量用 `blockdev --getsize64` 核对，挂载后以运行账户执行 `df -h /srv/pmem-model`。按一套约 232 GiB 的 GGUF 和 Engram 规划。 [ndctl 页描述符存放方式](https://docs.pmem.io/ndctl-user-guide/ndctl-man-pages/ndctl-create-namespace)
+上线后用 `sudo daxctl list --devices` 核对，另外记下 memmap 占去的空间。`--map=dev` 给 fsdax 的页描述符约每路预留 4 GiB。块设备实际容量用 `blockdev --getsize64` 核对，挂载后以运行账户执行 `df -h /srv/pmem-model`。按一套约 232 GiB 的 GGUF 和 Engram 规划。 [ndctl 页描述符存放方式](https://docs.pmem.io/ndctl-user-guide/ndctl-man-pages/ndctl-create-namespace)
 
 ### App Direct、fsdax 与 devdax
 
@@ -200,7 +200,7 @@ bash host/run-step.sh t3-kmem
 
 它打印 NUMA 报告和服务日志，对每个 DDR4 节点做一次[冷页下沉检查](#核实每路-ddr4-的冷页去向)，最后列出历次开机的上线耗时。两行下沉检查都是 `PASS` 才算通过。
 
-用 `lsmem` 检查两路新内存都为 `online`、`Movable`，并记录 `target_node` 和慢层列表。设备级开关返回 `Operation not supported` 时先核对启动参数、物理区间和内存块大小。若设备仍无法把页描述符放在 PMem，才用 `Z8_MEMMAP_ON_MEMORY=0`，并从 DDR4 可用空间扣掉实际元数据开销。
+在 `daxctl list --devices` 的输出里，两路都应是 `system-ram`、`movable` 为 `true`、`online_memblocks` 等于 `total_memblocks`，另外记录 `target_node`。设备级开关返回 `Operation not supported` 时先核对启动参数、物理区间和内存块大小。若设备仍无法把页描述符放在 PMem，才用 `Z8_MEMMAP_ON_MEMORY=0`，并从 DDR4 可用空间扣掉实际元数据开销。
 
 MGLRU 管页回收顺序。`demotion_enabled` 控制回收时能否尝试把冷的可迁移页移往慢内存。`t3-kmem-setup` 装的 sysctl 文件把 `kernel.numa_balancing` 设为 `2`，让热点页从慢层提升。Linux 7.0 在此模式为顶层 DDR4 页跳过本次 NUMA hinting PTE 扫描。用 `host/pmem-numa-report.sh <PID>` 对比 `pgdemote_*`、`pgpromote_*`、NUMA 页位置、memory PSI 和 swap 计数。Pinned 页不能下沉。需要退回 devdax 时先停止负载并检查内存能否 offline。 [daxctl system-ram](https://docs.pmem.io/ndctl-user-guide/daxctl-man-pages/daxctl-reconfigure-device) · [Linux 7.0 顶层 NUMA 扫描条件](https://github.com/torvalds/linux/blob/v7.0/mm/mempolicy.c#L864)
 
@@ -233,12 +233,12 @@ sudo journalctl -k -b -g 'Demotion targets for Node'
 
 ## 核对双路 NUMA 拓扑
 
-T3 两个 kmem 设备上线后，从 `z8-kit` 根目录保存报告。正式系统第一次启动 PMem 服务后复跑，与 T3 对照。用 `lscpu` 的 `SOCKET` 列对照 `numactl`，每颗 CPU 对应一个约 96 GiB 的 DDR4 节点。用 `ipmctl`、`ndctl` 与 `daxctl` 把每路 App Direct region、两个 namespace 的 UUID 和 kmem 目标节点对应起来。用 `lsmem` 和报告中的 `memory_tiering` 核两个 kmem 设备均已作为 `Movable` 内存进入慢层，并记录逐路冷页测试的源和目标。两个 **DDR4** 节点号用于推理启动器的 `Z8_DRAM_INTERLEAVE`。 [Linux 7.0 DAX kmem](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c) · [推理启动器](CPU-PLACEMENT.md#启停本地模型)
+T3 两个 kmem 设备上线后，从 `z8-kit` 根目录保存报告。正式系统第一次启动 PMem 服务后复跑，与 T3 对照。用 `lscpu` 的 `SOCKET` 列对照 `numactl`，每颗 CPU 对应一个约 96 GiB 的 DDR4 节点。用 `ipmctl`、`ndctl` 与 `daxctl` 把每路 App Direct region、两个 namespace 的 UUID 和 kmem 目标节点对应起来。用 `daxctl list --devices` 和报告中的 `memory_tiering` 核两个 kmem 设备均已作为 `Movable` 内存进入慢层，并记录逐路冷页测试的源和目标。两个 **DDR4** 节点号用于推理启动器的 `Z8_DRAM_INTERLEAVE`。 [Linux 7.0 DAX kmem](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c) · [推理启动器](CPU-PLACEMENT.md#启停本地模型)
 
 ```bash
 mkdir -p "$HOME/z8-burnin"
 sudo bash host/pmem-numa-report.sh | tee "$HOME/z8-burnin/numa-topology-$(date +%F-%H%M%S).log"
-lsmem -o RANGE,SIZE,STATE,NODE,ZONES
+sudo daxctl list --devices
 ```
 
 ## I4 在正式系统复用 PMem

@@ -576,7 +576,6 @@ EOF
             ;;
         t3-kmem)
             sudo bash host/pmem-numa-report.sh
-            lsmem -o RANGE,SIZE,STATE,NODE,ZONES
             sudo journalctl -k -b -g 'Demotion targets for Node' --no-pager || true
             sudo journalctl -b -u z8-pmem-kmem.service -o short-monotonic --no-pager
             systemctl is-active z8-pmem-kmem.service || fail 'The kmem service did not finish; its log is above.'

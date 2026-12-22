@@ -409,7 +409,7 @@ ata-HC620-1
                  "systemd/z8-pmem-kmem.service"):
         (fixture_host / name).write_text((script.parent / name).read_text())
     stub(fixture_host / "pmem-numa-report.sh", record)
-    for tool in ("update-grub", "lsmem", "journalctl", "systemd-run"):
+    for tool in ("update-grub", "journalctl", "systemd-run"):
         stub(fake_bin / tool, record)
     stub(fake_bin / "sysctl", record)
     stub(fake_bin / "daxctl", 'cat "$Z8_FIXTURE/dax.json"')

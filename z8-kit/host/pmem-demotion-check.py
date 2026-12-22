@@ -44,7 +44,9 @@ def main():
     time.sleep(2)
     before = anon_mib((cgroup / "memory.numa_stat").read_text())
     try:
-        (cgroup / "memory.reclaim").write_text(f"{REQUEST_MIB}M swappiness=max")
+        # A plain write: buffered output would repeat the request after a short reclaim.
+        reclaim = os.open(cgroup / "memory.reclaim", os.O_WRONLY)
+        os.write(reclaim, f"{REQUEST_MIB}M swappiness=max".encode())
     except BlockingIOError:
         print("The kernel reclaimed less than requested; the counts below decide.")
     after = anon_mib((cgroup / "memory.numa_stat").read_text())
