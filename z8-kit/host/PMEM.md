@@ -190,7 +190,7 @@ bash host/run-step.sh t3-kmem-setup
 
 这一步按名称 `z8-tier0`、`z8-tier1` 把两个 devdax 的 UUID 填进 `~/z8-burnin/pmem-kmem.env`，写入启动参数，装好并启用 `z8-pmem-kmem.service`。它不在当前系统里转换，**下一次开机才生效**，所以可以和模型卷的断电复核共用一次断电。
 
-把 `struct page` 等热插拔页描述符放在 PMem 内部，Linux 7.0 需要两个开关。启动参数是 `memhp_default_state=offline memory_hotplug.memmap_on_memory=on`。服务确认 `auto_online_blocks` 是 `offline`，在每个 DAX 设备上写 `1`，再由 daxctl 转换并上线为 Movable。Ubuntu 默认的 `online` 会让 daxctl 拒绝转换。 [daxctl 自动上线限制](https://pmem.io/ndctl/daxctl/daxctl-reconfigure-device.html) Ubuntu `7.0.0-43-generic` 的配置包含 `CONFIG_MHP_MEMMAP_ON_MEMORY=y`。每路约 498 GiB 的 devdax 先扣约 7.8 GiB 的 namespace 页描述符；转成 kmem 后按整热插拔块上线，再从 PMem 留约 7.6 GiB 给新页描述符。估计每路可用约 480–482 GiB、两路约 960–965 GiB。约 15 GiB 的 kmem 页描述符由 memmap 开关移出 DDR4，实际容量以实机节点统计为准。 [Linux 7.0 全局热插拔参数](https://github.com/torvalds/linux/blob/v7.0/mm/memory_hotplug.c#L95) · [DAX 设备开关](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/bus.c#L1244) · [kmem 绑定时应用](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c#L158)
+把 `struct page` 等热插拔页描述符放在 PMem 内部，Linux 7.0 需要两个开关。启动参数是 `memhp_default_state=offline memory_hotplug.memmap_on_memory=on`。服务确认 `auto_online_blocks` 是 `offline`，在每个 DAX 设备上写 `1`，再由 daxctl 转换并上线为 Movable。Ubuntu 默认的 `online` 会让 daxctl 拒绝转换。 [daxctl 自动上线限制](https://pmem.io/ndctl/daxctl/daxctl-reconfigure-device.html) Ubuntu `7.0.0-43-generic` 的配置包含 `CONFIG_MHP_MEMMAP_ON_MEMORY=y`。每路约 498 GiB 的 devdax 先扣约 7.8 GiB 的 namespace 页描述符；转成 kmem 后按整热插拔块上线，再从 PMem 留约 7.6 GiB 给新页描述符。本机实测每路 480.4 GiB、两路 960.8 GiB。约 15 GiB 的 kmem 页描述符由 memmap 开关移出 DDR4，实际容量以实机节点统计为准。 [Linux 7.0 全局热插拔参数](https://github.com/torvalds/linux/blob/v7.0/mm/memory_hotplug.c#L95) · [DAX 设备开关](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/bus.c#L1244) · [kmem 绑定时应用](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c#L158)
 
 重启回来执行：
 
@@ -200,13 +200,26 @@ bash host/run-step.sh t3-kmem
 
 它打印 NUMA 报告和服务日志，对每个 DDR4 节点做一次[冷页下沉检查](#核实每路-ddr4-的冷页去向)，最后列出历次开机的上线耗时。两行下沉检查都是 `PASS` 才算通过。
 
+**本机 2026-12-23 通过。** 内核 `7.0.0-48-generic`，第一次冷启动的结果：
+
+| | CPU0 | CPU1 |
+|---|---:|---:|
+| DDR4 节点 | node0，95336 MB | node1，96743 MB |
+| 慢节点 | node2，491904 MB | node3，491904 MB |
+| 到本路、对面慢节点的距离 | 17、28 | 17、28 |
+| 上线的内存块（每块 2 GiB） | 244/244，movable | 244/244，movable |
+| 上线耗时 | 11 秒 | 15 秒 |
+| 主动回收 256 MiB 的去向 | 全部到 node2 | 全部到 node3 |
+
+等两个 devdax 出现用了 10 秒，整个服务 36 秒，离 600 秒的超时很远。244 块共 488 GiB，扣掉放在 PMem 里的 1/64 页描述符正好是 491904 MB，说明 memmap 开关生效。devdax 尾部不足整块的约 2.2 GiB 用不上。
+
 在 `daxctl list --devices` 的输出里，两路都应是 `system-ram`、`movable` 为 `true`、`online_memblocks` 等于 `total_memblocks`，另外记录 `target_node`。设备级开关返回 `Operation not supported` 时先核对启动参数、物理区间和内存块大小。若设备仍无法把页描述符放在 PMem，才用 `Z8_MEMMAP_ON_MEMORY=0`，并从 DDR4 可用空间扣掉实际元数据开销。
 
 MGLRU 管页回收顺序。`demotion_enabled` 控制回收时能否尝试把冷的可迁移页移往慢内存。`t3-kmem-setup` 装的 sysctl 文件把 `kernel.numa_balancing` 设为 `2`，让热点页从慢层提升。Linux 7.0 在此模式为顶层 DDR4 页跳过本次 NUMA hinting PTE 扫描。用 `host/pmem-numa-report.sh <PID>` 对比 `pgdemote_*`、`pgpromote_*`、NUMA 页位置、memory PSI 和 swap 计数。Pinned 页不能下沉。需要退回 devdax 时先停止负载并检查内存能否 offline。 [daxctl system-ram](https://docs.pmem.io/ndctl-user-guide/daxctl-man-pages/daxctl-reconfigure-device) · [Linux 7.0 顶层 NUMA 扫描条件](https://github.com/torvalds/linux/blob/v7.0/mm/mempolicy.c#L864)
 
 ### T3 记录 kmem 冷启动时间
 
-共做三次冷启动。前两次可以借断电复核和跑 Memtest86+ 的机会，不用专门为它重启。每次都从 SanDisk 启动，全部做完后跑一次 `t3-kmem`，结尾会列出每次开机两路各自的枚举和上线耗时。
+共做三次冷启动。第一次就是断电复核那次，后两次借 T4 装盘时的开关机，不用专门为它重启。每次都从 SanDisk 启动，全部做完后跑一次 `t3-kmem`，结尾会列出每次开机两路各自的枚举和上线耗时。
 
 两个服务按 UUID 各等最多 90 秒。fsdax 还等两个块设备节点出现，devdax 等两个设备都绑定 DAX 驱动。模型单元给枚举、创建 mapper 与挂载共 150 秒。kmem 单元给枚举与两路上线共 600 秒。默认使用上述超时。只有正常上线因实际耗时触及 600 秒时才延长；需要改时用 `sudo systemctl edit z8-pmem-kmem.service`，按最慢日志留出余量。调 `Z8_PMEM_DEVICE_WAIT` 时，同步确保对应单元的 `TimeoutStartSec` 还覆盖余下操作。
 
