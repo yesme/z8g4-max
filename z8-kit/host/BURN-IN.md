@@ -259,15 +259,21 @@ bash host/run-step.sh t3-pmem
 bash host/run-step.sh t3-verify
 ```
 
-这一步在模型卷写入并校验一份 400 GiB 的测试文件，两个成员各承受约 200 GiB 的写入；再对两个 devdax 各跑 8 GiB 和 448 GiB。**devdax 上的内容会被全部覆盖**，只在全新、未转 kmem 的 namespace 上执行，已转成系统内存的设备它会拒绝。2 MiB 的块大小与 devdax 对齐一致。最后打印介质温度、剩余寿命和热/介质错误记录，并把测试文件的 SHA-256 存到 `~/z8-burnin/pmem/`。
+这一步在模型卷写入并校验一份 400 GiB 的测试文件，连同 fio 的铺底共写两遍，两个成员各承受约 400 GiB 的写入；再对两个 devdax 各跑 8 GiB 和 448 GiB。fio 先打印 `Prepopulating IO file` 并把 400 GiB 铺满一遍，这段不显示进度；末尾的 `sha256sum` 也不显示进度，两段都要等。**devdax 上的内容会被全部覆盖**，只在全新、未转 kmem 的 namespace 上执行，已转成系统内存的设备它会拒绝。2 MiB 的块大小与 devdax 对齐一致。最后打印介质温度、剩余寿命和热/介质错误记录，并把测试文件的 SHA-256 存到 `~/z8-burnin/pmem/`。
 
 放行要求是五次 fio 都是 `err= 0`，没有本次新增的介质或热错误，`statx` 一段里 `stat.attributes` 含 DAX 位 `0x200000`。
 
 接着做跨断电的持久性检查：正常关机后切 AC，重新启动临时系统，执行 `t3-persist`。它核对 SHA-256，一致后删除测试文件并完成[挂载交接](PMEM.md#交给启动服务)。 [fio PMDK 文件引擎](https://github.com/axboe/fio/blob/master/engines/libpmem.c) · [fio devdax 引擎](https://github.com/axboe/fio/blob/master/engines/dev-dax.c)
 
-3. 按 [PMem 转 kmem](PMEM.md#剩余-pmem-转-kmem) 启动到 `memhp_default_state=offline`，两个 devdax 上线为 Movable 后用 `numactl -H` 查两个慢节点。逐节点对实测的慢节点号运行 `numactl --membind=慢节点号 stressapptest -s 7200 -M 131072 -m 12 -W`，用 `numastat -p` 核实际分配，并保存当轮的 PMem 温度和介质错误计数。
+3. 断电之前先执行 `t3-kmem-setup`，让 [PMem 转 kmem](PMEM.md#剩余-pmem-转-kmem) 和上面的断电复核共用一次断电。开机后先做 `t3-persist`，再执行 `t3-kmem`，两路冷页下沉都要是 `PASS`。然后对两个慢节点一起压测两小时：
 
-4. 保存 [双路 NUMA 拓扑](PMEM.md#核对双路-numa-拓扑)，用 [逐路下沉验证](PMEM.md#核实每路-ddr4-的冷页去向) 检查 DDR4 的冷页实际去哪一块 PMem，两路都通过后启用正常页下沉，再做 [kmem 冷启计时](PMEM.md#t3-记录-kmem-冷启动时间)。保存四个 UUID 和两份实填 env 后进入 T4。
+   ```bash
+   bash host/run-step.sh t3-kmem-stress
+   ```
+
+   它在两个慢节点上交错分配共 256 GiB，结束后打印 PMem 温度、剩余寿命和错误记录。
+
+4. 做满三次[冷启动计时](PMEM.md#t3-记录-kmem-冷启动时间)。四个 UUID 都已在 `~/z8-burnin/` 的两份 env 里，保留到 I4，然后进入 T4。
 
 ## T4. 存储、网络硬件和无坞基线
 

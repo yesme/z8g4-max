@@ -397,6 +397,68 @@ ata-HC620-1
     assert (root / "systemctl.log").read_text().splitlines() == ["daemon-reload", "enable --now z8-pmem-model.service"]
     (root / "systemctl.log").unlink()
 
+    # Slow memory: the setup reads the UUIDs by name and leaves the conversion to the next boot.
+    text = fixture.read_text()
+    for old, new in (('"/boot/config-$(uname -r)"', f'"{root}/kernel-config"'), ("/etc/default/grub.d", f"{root}/grub.d"),
+                     ("/etc/sysctl.d/", f"{root}/sysctl.d/"), ("/sys/devices/system/node", str(root / "nodes"))):
+        assert old in text, old
+        text = text.replace(old, new)
+    fixture.write_text(text)
+    (root / "sysctl.d").mkdir(exist_ok=True)
+    for name in ("pmem-kmem.env.example", "pmem-kmem.sh", "90-z8-tiering.conf.example", "60-z8-pmem.cfg.example",
+                 "systemd/z8-pmem-kmem.service"):
+        (fixture_host / name).write_text((script.parent / name).read_text())
+    stub(fixture_host / "pmem-numa-report.sh", record)
+    for tool in ("update-grub", "lsmem", "journalctl", "systemd-run"):
+        stub(fake_bin / tool, record)
+    stub(fake_bin / "sysctl", record)
+    stub(fake_bin / "daxctl", 'cat "$Z8_FIXTURE/dax.json"')
+    calls.unlink()
+    (root / "kernel-config").write_text("# CONFIG_MHP_MEMMAP_ON_MEMORY is not set\n")
+    result = run("t3-kmem-setup", target=fixture)
+    assert result.returncode == 2 and "cannot keep the page descriptors" in result.stdout, result.stdout
+    assert not (root / "etc/z8-storage/pmem-kmem.env").exists() and not calls.exists()
+    (root / "kernel-config").write_text("CONFIG_MHP_MEMMAP_ON_MEMORY=y\n")
+    result = run("t3-kmem-setup", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    filled = (f"Z8_DAX0_UUID={ids['z8-tier0']}\nZ8_DAX1_UUID={ids['z8-tier1']}\nZ8_PMEM_DEVICE_WAIT=90\n"
+              "Z8_MEMMAP_ON_MEMORY=1\nZ8_ENABLE_DEMOTION=1\n")
+    assert (root / "etc/z8-storage/pmem-kmem.env").read_text() == filled
+    assert (root / "z8-burnin/pmem-kmem.env").read_text() == filled
+    assert "memhp_default_state=offline" in (root / "grub.d/60-z8-pmem.cfg").read_text()
+    assert calls.read_text().splitlines() == ["update-grub "], calls.read_text()
+    assert (root / "systemctl.log").read_text().splitlines() == ["daemon-reload", "enable z8-pmem-kmem.service"]
+    (root / "systemctl.log").unlink()
+
+    # Each node with CPUs gets the demotion check; the slow nodes have none.
+    for node, cpus in enumerate(("0-25,52-77", "26-51,78-103", "", "")):
+        (root / f"nodes/node{node}").mkdir(parents=True, exist_ok=True)
+        (root / f"nodes/node{node}/cpulist").write_text(cpus + "\n")
+        (root / f"nodes/node{node}/meminfo").write_text(f"Node {node} MemFree: {200 << 20} kB\n")
+    tiers = [{"chardev": f"dax{node - 2}.1", "mode": "system-ram", "target_node": node} for node in (3, 2)]
+    (root / "dax.json").write_text(json.dumps(tiers))
+    calls.unlink()
+    result = run("t3-kmem", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    checks = [line for line in calls.read_text().splitlines() if line.startswith("systemd-run")]
+    assert [line.split("numactl ")[1].split(" python3 ")[0] for line in checks] == [
+        "--cpunodebind=0 --membind=0", "--cpunodebind=1 --membind=1"], checks
+    assert [line.split()[-1] for line in checks] == ["0", "1"] and "pmem-demotion-check.py" in checks[0]
+
+    calls.unlink()
+    # The fixture has no power limiter yet, so this run ends right before the load.
+    result = run("t3-kmem-stress", target=fixture)
+    assert "+ stress_with_ras numactl --interleave=2,3 stressapptest -s 7200 -M 262144 -m 24 -W" in result.stdout, result.stdout
+    (root / "nodes/node3/meminfo").write_text(f"Node 3 MemFree: {100 << 20} kB\n")
+    result = run("t3-kmem-stress", target=fixture)
+    assert result.returncode == 2 and "Node 3 needs more than" in result.stdout, result.stdout
+    (root / "dax.json").write_text(json.dumps([dict(tier, mode="devdax") for tier in tiers]))
+    result = run("t3-kmem-stress", target=fixture)
+    assert result.returncode != 0 and "stressapptest -s" not in result.stdout, result.stdout
+    # Hand the shared fixture back as the later steps expect it.
+    (fake_bin / "systemd-run").unlink()
+    (root / "systemctl.log").unlink()
+
     net = root / "net"
     nic = net / "enp1s0"
     (nic / "device").mkdir(parents=True)

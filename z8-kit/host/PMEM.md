@@ -182,66 +182,31 @@ bash host/run-step.sh t3-persist
 
 ## 剩余 PMem 转 kmem
 
-先完成两块 devdax 的专用 fio 测试。用 `sudo daxctl list` 找到真实的两个 `daxX.Y`。把 `struct page` 等热插拔页描述符放在 PMem 内部，Linux 7.0 需要两个开关。T3 在 GRUB 临时给当前内核的 `linux` 行追加 `memhp_default_state=offline memory_hotplug.memmap_on_memory=on`，启动后确认 `auto_online_blocks` 是 `offline`，在每个 DAX 设备上写 `1`，再由 daxctl 转换并上线为 Movable。Ubuntu 默认的 `online` 会让 daxctl 拒绝转换。 [daxctl 自动上线限制](https://pmem.io/ndctl/daxctl/daxctl-reconfigure-device.html) Ubuntu `7.0.0-43-generic` 的配置包含 `CONFIG_MHP_MEMMAP_ON_MEMORY=y`。每路约 498 GiB 的 devdax 先扣约 7.8 GiB 的 namespace 页描述符；转成 kmem 后按整热插拔块上线，再从 PMem 留约 7.6 GiB 给新页描述符。估计每路可用约 480–482 GiB、两路约 960–965 GiB。约 15 GiB 的 kmem 页描述符由 memmap 开关移出 DDR4，实际容量以实机节点统计为准。 [Linux 7.0 全局热插拔参数](https://github.com/torvalds/linux/blob/v7.0/mm/memory_hotplug.c#L95) · [DAX 设备开关](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/bus.c#L1244) · [kmem 绑定时应用](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c#L158)
+两块 devdax 的写读校验（`t3-verify`）通过后执行：
 
 ```bash
-cat /sys/devices/system/memory/auto_online_blocks
-grep -E '^CONFIG_(MHP_MEMMAP_ON_MEMORY|LRU_GEN|LRU_GEN_ENABLED)=' "/boot/config-$(uname -r)"
-cat /sys/module/memory_hotplug/parameters/memmap_on_memory
-sudo daxctl list
-# 把 DAX0、DAX1 换成两路实测的 daxX.Y 名称。全局开关应显示 Y 或 force。
-DAX0=daxREPLACE_SOCKET0
-DAX1=daxREPLACE_SOCKET1
-(
-    set -euo pipefail
-    [[ $(cat /sys/devices/system/memory/auto_online_blocks) == offline ]]
-    [[ $(cat /sys/module/memory_hotplug/parameters/memmap_on_memory) =~ ^(Y|force)$ ]]
-    [[ "$DAX0" != "$DAX1" ]]
-    for device in "$DAX0" "$DAX1"; do
-        [[ "$device" =~ ^dax[0-9]+\.[0-9]+$ ]]
-        printf '1\n' | sudo tee "/sys/bus/dax/devices/$device/memmap_on_memory"
-    done
-    time sudo daxctl reconfigure-device --mode=system-ram "$DAX0"
-    time sudo daxctl reconfigure-device --mode=system-ram "$DAX1"
-)
-sudo daxctl list
-lsmem -o RANGE,SIZE,STATE,REMOVABLE,BLOCK,NODE,ZONES
-numactl -H
-grep MemTotal /sys/devices/system/node/node*/meminfo
-cat /sys/devices/virtual/memory_tiering/memory_tier*/nodelist
-cat /sys/kernel/mm/numa/demotion_enabled
-cat /sys/kernel/mm/lru_gen/enabled
-sysctl kernel.numa_balancing
+bash host/run-step.sh t3-kmem-setup
 ```
+
+这一步按名称 `z8-tier0`、`z8-tier1` 把两个 devdax 的 UUID 填进 `~/z8-burnin/pmem-kmem.env`，写入启动参数，装好并启用 `z8-pmem-kmem.service`。它不在当前系统里转换，**下一次开机才生效**，所以可以和模型卷的断电复核共用一次断电。
+
+把 `struct page` 等热插拔页描述符放在 PMem 内部，Linux 7.0 需要两个开关。启动参数是 `memhp_default_state=offline memory_hotplug.memmap_on_memory=on`。服务确认 `auto_online_blocks` 是 `offline`，在每个 DAX 设备上写 `1`，再由 daxctl 转换并上线为 Movable。Ubuntu 默认的 `online` 会让 daxctl 拒绝转换。 [daxctl 自动上线限制](https://pmem.io/ndctl/daxctl/daxctl-reconfigure-device.html) Ubuntu `7.0.0-43-generic` 的配置包含 `CONFIG_MHP_MEMMAP_ON_MEMORY=y`。每路约 498 GiB 的 devdax 先扣约 7.8 GiB 的 namespace 页描述符；转成 kmem 后按整热插拔块上线，再从 PMem 留约 7.6 GiB 给新页描述符。估计每路可用约 480–482 GiB、两路约 960–965 GiB。约 15 GiB 的 kmem 页描述符由 memmap 开关移出 DDR4，实际容量以实机节点统计为准。 [Linux 7.0 全局热插拔参数](https://github.com/torvalds/linux/blob/v7.0/mm/memory_hotplug.c#L95) · [DAX 设备开关](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/bus.c#L1244) · [kmem 绑定时应用](https://github.com/torvalds/linux/blob/v7.0/drivers/dax/kmem.c#L158)
+
+重启回来执行：
+
+```bash
+bash host/run-step.sh t3-kmem
+```
+
+它打印 NUMA 报告和服务日志，对每个 DDR4 节点做一次[冷页下沉检查](#核实每路-ddr4-的冷页去向)，最后列出历次开机的上线耗时。两行下沉检查都是 `PASS` 才算通过。
 
 用 `lsmem` 检查两路新内存都为 `online`、`Movable`，并记录 `target_node` 和慢层列表。设备级开关返回 `Operation not supported` 时先核对启动参数、物理区间和内存块大小。若设备仍无法把页描述符放在 PMem，才用 `Z8_MEMMAP_ON_MEMORY=0`，并从 DDR4 可用空间扣掉实际元数据开销。
 
-MGLRU 管页回收顺序。`demotion_enabled` 控制回收时能否尝试把冷的可迁移页移往慢内存。启用 kmem 时把 `kernel.numa_balancing` 设为 `2`，让热点页从慢层提升。Linux 7.0 在此模式为顶层 DDR4 页跳过本次 NUMA hinting PTE 扫描。T3 在两路 kmem 上线后运行 `sudo sysctl -w kernel.numa_balancing=2`，再做下沉验证。用 `host/pmem-numa-report.sh <PID>` 对比 `pgdemote_*`、`pgpromote_*`、NUMA 页位置、memory PSI 和 swap 计数。Pinned 页不能下沉。T3 确认去向后，正式服务采用样例的 `Z8_ENABLE_DEMOTION=1`。需要退回 devdax 时先停止负载并检查内存能否 offline。 [daxctl system-ram](https://docs.pmem.io/ndctl-user-guide/daxctl-man-pages/daxctl-reconfigure-device) · [Linux 7.0 顶层 NUMA 扫描条件](https://github.com/torvalds/linux/blob/v7.0/mm/mempolicy.c#L864)
+MGLRU 管页回收顺序。`demotion_enabled` 控制回收时能否尝试把冷的可迁移页移往慢内存。`t3-kmem-setup` 装的 sysctl 文件把 `kernel.numa_balancing` 设为 `2`，让热点页从慢层提升。Linux 7.0 在此模式为顶层 DDR4 页跳过本次 NUMA hinting PTE 扫描。用 `host/pmem-numa-report.sh <PID>` 对比 `pgdemote_*`、`pgpromote_*`、NUMA 页位置、memory PSI 和 swap 计数。Pinned 页不能下沉。需要退回 devdax 时先停止负载并检查内存能否 offline。 [daxctl system-ram](https://docs.pmem.io/ndctl-user-guide/daxctl-man-pages/daxctl-reconfigure-device) · [Linux 7.0 顶层 NUMA 扫描条件](https://github.com/torvalds/linux/blob/v7.0/mm/mempolicy.c#L864)
 
 ### T3 记录 kmem 冷启动时间
 
-手动检查通过后，在 SanDisk 临时系统从 `z8-kit` 根执行下面的命令。按 socket 填两个 **devdax namespace UUID**，沿用手动上线时验证过的 `Z8_MEMMAP_ON_MEMORY` 值。模型单元此前已在 T3 接管挂载。
-
-```bash
-mkdir -p "$HOME/z8-burnin"
-cp -n host/pmem-kmem.env.example "$HOME/z8-burnin/pmem-kmem.env"
-nano "$HOME/z8-burnin/pmem-kmem.env"
-sudo install -d -m 0755 /etc/z8-storage
-sudo install -m 0600 "$HOME/z8-burnin/pmem-kmem.env" /etc/z8-storage/
-sudo install -m 0755 host/pmem-kmem.sh host/pmem-device-wait.sh /usr/local/sbin/
-sudo install -m 0644 host/systemd/z8-pmem-kmem.service /etc/systemd/system/
-sudo install -m 0644 host/90-z8-tiering.conf.example /etc/sysctl.d/90-z8-tiering.conf
-sudo systemctl daemon-reload
-sudo systemctl enable z8-pmem-kmem.service
-```
-
-按下文[设置 memmap 启动参数](#设置-memmap-启动参数)，再做三次冷启动。每次从 SanDisk 启动，记录枚举耗时、每路 online 耗时和整个服务用时。保留两路 `daxctl list --devices` 的 `online_memblocks`、`total_memblocks` 与 `movable`。
-
-```bash
-sudo journalctl -b -u z8-pmem-kmem.service -o short-monotonic --no-pager
-systemctl show z8-pmem-kmem.service -p Result -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic
-sudo daxctl list --devices
-```
+共做三次冷启动。前两次可以借断电复核和跑 Memtest86+ 的机会，不用专门为它重启。每次都从 SanDisk 启动，全部做完后跑一次 `t3-kmem`，结尾会列出每次开机两路各自的枚举和上线耗时。
 
 两个服务按 UUID 各等最多 90 秒。fsdax 还等两个块设备节点出现，devdax 等两个设备都绑定 DAX 驱动。模型单元给枚举、创建 mapper 与挂载共 150 秒。kmem 单元给枚举与两路上线共 600 秒。默认使用上述超时。只有正常上线因实际耗时触及 600 秒时才延长；需要改时用 `sudo systemctl edit z8-pmem-kmem.service`，按最慢日志留出余量。调 `Z8_PMEM_DEVICE_WAIT` 时，同步确保对应单元的 `TimeoutStartSec` 还覆盖余下操作。
 
@@ -260,41 +225,11 @@ Linux 7.0 根据 NUMA 距离为每个 DDR4 节点选择下一层首选目标，�
 numactl -H
 sudo daxctl list -RDu
 sudo journalctl -k -b -g 'Demotion targets for Node'
-printf '1\n' | sudo tee /sys/kernel/mm/numa/demotion_enabled
 ```
 
-在临时 Xubuntu 上，每次选择一个实际 DDR4 节点，先在该节点分配约 1 GiB 普通匿名页并让进程保持空闲。以下 `fast=0` 是示例。节点号换成实际值，两次依次测，使用同一个临时 unit 名。用测试 cgroup 主动回收 256 MiB，避免压满整机。
+`t3-kmem` 用 `host/pmem-demotion-check.py` 逐路验证：在一个 DDR4 节点上放 1 GiB 空闲匿名页，在自己的 cgroup 里主动回收 256 MiB，再看这些页去了哪个节点。源节点减少、距离最近的 PMem 节点增加都不少于 128 MiB，并且 swap 为 0，才打印 `PASS`。测试只动用这 1 GiB，不会压满整机。
 
-```bash
-fast=0
-unit=z8-pmem-demotion-test.service
-sudo systemd-run --unit="$unit" -p MemoryMax=2G -p MemorySwapMax=0 \
-    /usr/bin/numactl --cpunodebind="$fast" --membind="$fast" /usr/bin/python3 -c '
-import os
-import time
-pages = bytearray(1 << 30)
-for offset in range(0, len(pages), os.sysconf("SC_PAGE_SIZE")):
-    pages[offset] = 1
-print("ready", flush=True)
-time.sleep(300)
-'
-sudo journalctl -u "$unit" -n 10 --no-pager
-```
-
-看到 `ready` 后，再核 `anon` 大部分在目标 DDR4 节点并执行主动回收。
-
-```bash
-cg=$(systemctl show -p ControlGroup --value z8-pmem-demotion-test.service)
-if [[ "$cg" == */z8-pmem-demotion-test.service ]]; then
-    grep -E '^(anon|pgdemote_proactive) ' "/sys/fs/cgroup$cg/memory.numa_stat"
-    printf '256M swappiness=max\n' | sudo tee "/sys/fs/cgroup$cg/memory.reclaim"
-    grep -E '^(anon|pgdemote_proactive) ' "/sys/fs/cgroup$cg/memory.numa_stat"
-    cat "/sys/fs/cgroup$cg/memory.swap.current"
-fi
-sudo systemctl stop z8-pmem-demotion-test.service
-```
-
-对照 `anon` 在源 DDR4 减少、在预期 PMem 节点增长，源节点的 `pgdemote_proactive` 增长，swap 保持 0。`memory.reclaim` 若返回 `EAGAIN`，表示回收量未达到请求值，先看计数和节点分布，再决定是否重试。源节点计数给出下沉量，目的节点的 `anon` 变化给出去向。两路各通过一次。 [cgroup v2 主动回收与节点统计](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files) · [Linux 7.0 回收计数](https://github.com/torvalds/linux/blob/v7.0/mm/vmscan.c#L4448)
+`memory.reclaim` 若返回 `EAGAIN`，表示回收量未达到请求值，以前后计数为准。 [cgroup v2 主动回收与节点统计](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files) · [Linux 7.0 回收计数](https://github.com/torvalds/linux/blob/v7.0/mm/vmscan.c#L4448)
 
 ## 核对双路 NUMA 拓扑
 
@@ -334,13 +269,11 @@ sudo systemctl enable z8-pmem-kmem.service z8-pmem-model.service
 
 ### 设置 memmap 启动参数
 
-T3 的 SanDisk 和 I4 的正式系统分别在自己的根文件系统写入 `memhp_default_state=offline`。使用 `Z8_MEMMAP_ON_MEMORY=1` 时保留 `memory_hotplug.memmap_on_memory=on`，必要时按 T3 实测改为 `force`。`Z8_MEMMAP_ON_MEMORY=0` 时从下面的 GRUB 行删除 memmap 参数，保留 `offline`。
+T3 的 SanDisk 由 `t3-kmem-setup` 写入，I4 的正式系统在自己的根文件系统再写一次。使用 `Z8_MEMMAP_ON_MEMORY=1` 时保留 `memory_hotplug.memmap_on_memory=on`，必要时按 T3 实测改为 `force`。`Z8_MEMMAP_ON_MEMORY=0` 时从装好的文件里删除 memmap 参数，保留 `offline`。
 
 ```bash
 sudo install -d /etc/default/grub.d
-sudo tee /etc/default/grub.d/60-z8-pmem.cfg >/dev/null <<'EOF'
-GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} memhp_default_state=offline memory_hotplug.memmap_on_memory=on"
-EOF
+sudo install -m 0644 host/60-z8-pmem.cfg.example /etc/default/grub.d/60-z8-pmem.cfg
 sudo update-grub
 ```
 
