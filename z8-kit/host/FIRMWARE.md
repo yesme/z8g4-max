@@ -29,6 +29,7 @@ SP113620 的说明没有列 BIOS 前置条件；白皮书的最低组合是 BIOS
 - `t3-fw-check`：十二条都回答 `Valid`。
 - Linux 下 `t3-fw-load` 写全部模块：原固件 5355 的 `0x0111` 和 `0x1001` 暂存成功；九条 5310 和一条 5386 都报 `Error 270 - One or more PMem modules are busy`，没有写入任何内容。当时 `sudo ipmctl show -d ARSStatus -dimm` 十二条都是 `Completed`，单独对两条重试结果相同，加 `-lpmb` 也失败（提示原文没有记下）。按源码，这个错误是模块对更新命令连续十次回答忙；这两种固件为什么这样回答，没有查到依据。
 - 改在 F10 的 `Update Firmware on NVDIMMs` 里刷，断电重启后十二条都换成了 5446。
+- 2026-12-22 CPU1-DIMM4 换上的新条到货是 `01.01.00.5276`，也已刷到 5446。
 
 所以对到货固件不是公开版本的模块，直接走下面的 F10 方式；Linux 的两步留作只读校验和对公开版本固件的写入。
 

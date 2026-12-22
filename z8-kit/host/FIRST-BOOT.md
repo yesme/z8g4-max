@@ -34,7 +34,7 @@
 ### T3 · 加 PMem，建并验证正式模型卷
 
 1. 仍从 SanDisk 上的临时系统启动时，先装好 `ipmctl`、`ndctl`、`daxctl` 和 PMem 版 fio 所需工具。关机断电，DDR4 留在原位，每路在 **DIMM 2/4/6/7/9/11** 插六条 PMem 100。首次混插进 F10，看 12 条是否识别，并按手册临时解冻。这批模块带着原来的 Memory Mode 配置，首次开机时内存总量可能是 PMem 容量，属预期，先提交 goal 再做内存测试。 [PMem 的到货状态](BIOS.md#pmem-的到货状态) [T3 工具](PMEM.md#t3-准备工具) · [App Direct 第 1 步](PMEM.md#1-在-f10-查条并临时解冻)
-2. 回 SanDisk，保存 `ipmctl` 盘点和固件状态。需要初始化时在 **Linux** 提交 App Direct goal，再重启回 SanDisk，确认两路健康 region 和无待应用 goal。随后从 Ventoy 选 Memtest86+ 跑 **1 个完整 pass** 检查混插后的 DDR4，再回 SanDisk 做 PMem 测试。 [App Direct 第 2、3 步](PMEM.md#2-在-xubuntu-26041-记录现状并提交-goal) · [混插与专用压测](BURN-IN.md#t3-pmem-100app-direct-的专用检查)
+2. 回 SanDisk，保存 `ipmctl` 盘点和固件状态。需要初始化时在 **Linux** 提交 App Direct goal，再重启回 SanDisk，确认两路健康 region 和无待应用 goal。随后从 Ventoy 选 Memtest86+ 跑满 **2 个 pass** 检查混插后的 DDR4，再回 SanDisk 做 PMem 测试。 [App Direct 第 2、3 步](PMEM.md#2-在-xubuntu-26041-记录现状并提交-goal) · [混插与专用压测](BURN-IN.md#t3-pmem-100app-direct-的专用检查)
 3. 按 socket 划两个 **258 GiB fsdax** 和两个剩余 **devdax**。两个 fsdax 条带化，首次格式化为正式 XFS DAX 模型卷。先做 fsdax 文件与两个裸 devdax 的专用写读校验，再将 fsdax 测试文件的 SHA-256 存到 SanDisk 上的日志目录，正常关机、切 AC、回 SanDisk 挂载复核。删掉测试文件，再按 [T3 模型挂载服务](PMEM.md#交给启动服务)交给 systemd，供之后 T5 使用。 [模型卷命令](PMEM.md#模型卷) · [PMem 测试命令](BURN-IN.md#t3-pmem-100app-direct-的专用检查)
 4. 两个 devdax 的裸设备测试结束后才转 kmem。确认两路均为 online/Movable，逐路施压并核冷页下沉，按手册记录服务冷启动用时。保存两个按 socket 填好的 `pmem-model.env`、`pmem-kmem.env`，另记原始四个 namespace UUID、DDR4 节点编号和两路慢节点。I4 会复用这四个 namespace 以及模型卷。 [kmem 上线](PMEM.md#剩余-pmem-转-kmem) · [冷启计时](PMEM.md#t3-记录-kmem-冷启动时间) · [逐路下沉](PMEM.md#核实每路-ddr4-的冷页去向)
 

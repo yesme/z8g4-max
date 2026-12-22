@@ -149,7 +149,7 @@ T1 用 SanDisk 上的临时 Xubuntu 26.04.1 短跑双路 CPU。T2 从 F9 进 Ven
 
 到货时 12 条 PMem 已插在两路各 DIMM 2/4/6/7/9/11，F10 列表每条 Capacity 126 GB。现已全部拔出，T1、T2 按上表只装 DDR4，T3 再插回。
 
-- **料号。** 11 条是 `NMA1XBD128GQS`，后补的一条是 `NMA1XXD128GQS`。两种都是 100 系列的 128 GB 模块，尾缀 `QS` 是样品标识，零售量产料号是 `NMA1XXD128GPS`。
+- **料号。** 11 条是 `NMA1XBD128GQS`，后补的一条是 `NMA1XXD128GQS`。两种都是 100 系列的 128 GB 模块，尾缀 `QS` 是样品标识，零售量产料号是 `NMA1XXD128GPS`。后补的那条 2026-12-22 已换掉，原因见 [App Direct 的本机结果](PMEM.md#3-重启回-xubuntu核对生效再切-namespace)。
 - **原配置是 Memory Mode。** 原有 11 条的 Volatile Size 为 126 GB、Persistent Size 为 0，系统把 PMem 当主内存、DDR4 当缓存。后补的那条到货时在 CPU1-DIMM4，两项都是 0，尚未配置。
 - **固件混版。** 9 条 `01.02.00.5310`，2 条 `5355`，后补的一条 `5386`。是否统一见 [固件手册](FIRMWARE.md#t3-pmem-100)。
 
