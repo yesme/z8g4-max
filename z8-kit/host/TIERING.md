@@ -32,7 +32,7 @@ PMem 和 DDR4 只差几倍，所以直通划算。例外是每次都要整块读
 
 ## 只能留在 DDR4 的部分
 
-inode 与目录项缓存、页表、页缓存的索引节点、ZFS ARC、CUDA 长期锁页和内核栈都不可移动，不能下沉到 kmem。192 GiB DDR4 的预算实际留给这一组；推理的专家默认是可下沉的普通内存，只有 `EXPERT_MEMORY=pinned` 时才把约 123 GiB 加进这一组；可移动的匿名页和文件页背后有约 964 GiB kmem。给 DDR4 减负时先看这一组的大小，例如工作树文件数和 ARC 上限，页缓存总量是次要的。kmem 自己的页描述符由 `memmap_on_memory` 放在 PMem 上。 [kmem 配置](PMEM.md#剩余-pmem-转-kmem) · [CPU 与内存保护](CPU-PLACEMENT.md)
+inode 与目录项缓存、页表、页缓存的索引节点、ZFS ARC、CUDA 长期锁页和内核栈都不可移动，不能下沉到 kmem。192 GiB DDR4 的预算实际留给这一组；推理的专家默认是可下沉的普通内存，只有 `EXPERT_MEMORY=pinned` 时才把约 123 GiB 加进这一组；可移动的匿名页和文件页背后有约 961 GiB kmem。给 DDR4 减负时先看这一组的大小，例如工作树文件数和 ARC 上限，页缓存总量是次要的。kmem 自己的页描述符由 `memmap_on_memory` 放在 PMem 上。 [kmem 配置](PMEM.md#剩余-pmem-转-kmem) · [CPU 与内存保护](CPU-PLACEMENT.md)
 
 ## PMem 的三种用途
 
