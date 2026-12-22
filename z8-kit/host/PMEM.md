@@ -107,7 +107,9 @@ bash host/run-step.sh t3-namespaces region0 region1
 
 预期两个 fsdax 块设备（`/dev/pmemX[.Y]`）给模型卷，两个 devdax 字符设备（`/dev/daxX.Y`）先跑 fio，之后才转 kmem。以输出为准记录四个 namespace UUID、容量、所属 socket。全部验证后恢复原 NVDIMM Freeze 策略。正式系统使用相同 UUID 恢复挂载和 kmem，已有 goal、namespace 和文件系统可直接复用。
 
-两路按同样的方式划分。每路 258 GiB 给 fsdax，region 剩余约 498 GiB 给 devdax，再转 kmem。保留 devdax 的 `map=dev`，避免启动时先从 DDR4 占用每路近 8 GiB。
+两路按同样的方式划分。每路 258 GiB 给 fsdax，region 剩余 498 GiB 给 devdax，再转 kmem。保留 devdax 的 `map=dev`，避免启动时先从 DDR4 占用每路近 8 GiB。
+
+`ndctl` 显示的是扣掉页描述符（每 4 KiB 页 64 字节，即 1/64）之后的可用容量，比切的大小略少。按本机 756 GiB 的 region 算，每路应为 fsdax **253.97 GiB**、devdax **490.22 GiB**；两块 fsdax 条带后约 507.9 GiB。模型卷按新旧两套权重并存加热索引约 490 GiB 定的大小，见 [PMem 的三种用途](TIERING.md#pmem-的三种用途)。
 
 | 物理插槽 | 每路 DDR4 | 每路的 fsdax namespace | 每路的 devdax namespace |
 |---|---:|---|---|
@@ -154,24 +156,11 @@ PY
 
 **T3 一次建成正式卷**。两路各 258 GiB fsdax，合成 2 MiB `dm-stripe`，格式为 XFS DAX。名义 516 GiB，块设备约 508 GiB，挂 `/srv/pmem-model`。使用 4 KiB 文件系统块，`su=2m,sw=2` 匹配条带，关闭模型卷的 reflink。在大文件目录设继承的 2 MiB extent 分配提示。条带以统一容量存放 GGUF、Engram 和 tokenizer，省去按引擎重排分片。同一路的 PMem 仍由固件做六通道交错。两路条带的任一成员失效都要从模型清单恢复整卷。 [dm-stripe DAX 路径](https://github.com/torvalds/linux/blob/v7.0/drivers/md/dm-stripe.c) · [Linux 2 MiB DAX 对齐](https://nvdimm.docs.kernel.org/2mib_fs_dax.html)
 
-用 `sudo ndctl list -RNv` 核两个已记录的 fsdax namespace UUID，按 CPU0、CPU1 填变量。以下 `mkfs` 只用于 T3 的空 mapper。到了 I4 直接依 UUID 恢复挂载。
-
 ```bash
-# 用 ndctl 返回的 fsdax namespace UUID，按固定 socket 顺序。
-FS0_UUID=REPLACE_NAMESPACE_UUID_SOCKET0
-FS1_UUID=REPLACE_NAMESPACE_UUID_SOCKET1
-sudo apt install jq
-sudo bash host/pmem-dax-stripe.sh show "$FS0_UUID" "$FS1_UUID"
-sudo bash host/pmem-dax-stripe.sh create "$FS0_UUID" "$FS1_UUID"
-# 仅对首次创建的空 mapper 建文件系统。
-sudo mkfs.xfs -b size=4096 -d su=2m,sw=2 -m reflink=0 /dev/mapper/z8-pmem-model
-sudo install -d /srv/pmem-model
-sudo bash host/pmem-dax-stripe.sh mount "$FS0_UUID" "$FS1_UUID"
-sudo xfs_info /srv/pmem-model
-# 提示仅给权重目录，tokenizer 仍可放在其他目录。
-sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/pmem-model/ds41-llamacpp
-sudo xfs_io -c 'extsize 2m' /srv/pmem-model/ds41-llamacpp
+bash host/run-step.sh t3-volume
 ```
+
+这一步按名称 `z8-model0`、`z8-model1` 找到两个 fsdax namespace，建条带、格式化、挂载，再给权重目录 `ds41-llamacpp` 设 2 MiB 分配提示。文件系统带标签 `z8-model`。重启后再跑一次只会挂载，不会重新格式化；卷上有别的文件系统时 `mkfs.xfs` 拒绝执行。到了 I4 直接依 UUID 恢复挂载。
 
 这里用 `noatime` 免去权重、Engram 热读触发的访问时间更新，保留 XFS 日志和正常的写入同步语义。App Direct DAX 模型卷以读为主，使用 `nodiscard`。在该路径实际创建测试文件，执行 `xfs_io -r -c 'statx -r' /srv/pmem-model/burnin.bin`。核 `stx_attributes_mask` 和 `stx_attributes` 的 `STATX_ATTR_DAX` 位 `0x200000` 都为 1。此卷保存模型权重、Engram 和 tokenizer，I5 起另放 26 GiB 的 Buildbarn 热 CS 索引，容量预算见 [分层说明](TIERING.md#pmem-的三种用途)。模型 revision、SHA-256 和下载清单在 T5 留 SanDisk，在正式系统留 P4618。 [全机挂载表](MOUNTS.md) · [Linux 文件级 DAX 状态](https://docs.kernel.org/filesystems/dax.html) · [两个引擎的 KV 配置](../inference/README.md)
 
@@ -179,21 +168,13 @@ sudo xfs_io -c 'extsize 2m' /srv/pmem-model/ds41-llamacpp
 
 ### 交给启动服务
 
-T3 完成跨重启校验并删除测试文件后，让模型服务接管挂载，供后续 T5 使用。从 `z8-kit` 根执行，按 socket 填回实际的 `FS0_UUID`、`FS1_UUID`。用 `cp -n` 在 SanDisk 的日志目录复制样例，再编辑文件里的两个 UUID。
+写读校验（[验机手册 T3 第 2 步](BURN-IN.md#t3-pmem-100app-direct-的专用检查)）做完，关机切 AC 再开机，执行：
 
 ```bash
-sudo bash host/pmem-dax-stripe.sh unmount "$FS0_UUID" "$FS1_UUID"
-sudo install -d -m 0755 /etc/z8-storage
-mkdir -p "$HOME/z8-burnin"
-cp -n host/pmem-model.env.example "$HOME/z8-burnin/pmem-model.env"
-nano "$HOME/z8-burnin/pmem-model.env"
-sudo install -m 0600 "$HOME/z8-burnin/pmem-model.env" /etc/z8-storage/
-sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-device-wait.sh /usr/local/sbin/
-sudo install -m 0644 host/systemd/z8-pmem-model.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now z8-pmem-model.service
-findmnt -M /srv/pmem-model
+bash host/run-step.sh t3-persist
 ```
+
+这一步挂载模型卷，核对断电前写下的测试文件，一致才删除它，然后把两个 UUID 填进 `~/z8-burnin/pmem-model.env`，装好脚本和 `z8-pmem-model.service`，交给 systemd 挂载，供后续 T5 使用。没有重启过时它拒绝执行；校验不一致时停下并保留测试文件。
 
 依赖该卷的推理 systemd 服务加 `BindsTo=z8-pmem-model.service` 与 `After=z8-pmem-model.service`，启动脚本查 `findmnt -M /srv/pmem-model` 后再读模型。
 

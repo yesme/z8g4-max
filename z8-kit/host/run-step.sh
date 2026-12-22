@@ -22,6 +22,9 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t3-goal                      Request App Direct on all PMem; it asks before it commits
   t3-after                     After the reboot, check that the goal took effect and list the regions
   t3-namespaces REGION REGION  Cut each socket's region into the model and the tier namespace
+  t3-volume                    Make the model volume from the two empty fsdax namespaces and mount it
+  t3-verify                    Write and read back 400 GiB on that volume and both tier namespaces, erasing the latter
+  t3-persist                   After a power cycle, check the test file, delete it and let systemd mount the volume
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
@@ -144,6 +147,13 @@ hold_cpu_power() {
 keep_sudo() {
     set +x
     while sleep 60; do sudo -n -v 2>/dev/null || true; done
+}
+
+# The same for a step without a stress load, until the shell of that step ends.
+hold_sudo() {
+    keep_sudo > /dev/null 2>&1 &
+    sudo_keeper=$!
+    trap 'kill "$sudo_keeper" 2> /dev/null || true' EXIT
 }
 
 stress_with_ras() {
@@ -276,6 +286,19 @@ hdd_status() {
     return "$result"
 }
 
+# One field of the two namespaces that t3-namespaces named $2 and $3, socket 0 first: a jq path.
+named_namespaces() {
+    local json
+    json=$(sudo ndctl list --namespaces --device-dax)
+    [[ -n "$json" ]] || fail 'ndctl lists no namespace. Run t3-namespaces first.'
+    jq -er --arg first "$2" --arg second "$3" '
+        (if type == "array" then . else [.] end) as $all
+        | ($first, $second) as $name
+        | [$all[] | select(.name == $name)]
+        | if length == 1 then .[0]'"$1"' // error("No device for " + $name)
+          else error("Expected one namespace named " + $name + ", found \(length)") end' <<< "$json"
+}
+
 check_disk_ids() {
     local prefix=$1 disk resolved
     shift
@@ -294,6 +317,7 @@ run_step() {
     local cpu_count node_mib
     local -a selected_nodes found packages
     local version package
+    local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
@@ -459,6 +483,73 @@ EOF
             sudo ndctl create-namespace -r "$1" -m devdax --align=2M --name=z8-tier0
             sudo ndctl create-namespace -r "$2" -m devdax --align=2M --name=z8-tier1
             sudo ndctl list -RNXu
+            ;;
+        t3-volume)
+            names=$(named_namespaces .uuid z8-model0 z8-model1)
+            mapfile -t found <<< "$names"
+            sudo bash host/pmem-dax-stripe.sh create "${found[@]}"
+            # The label marks the filesystem made here; a second run after a restart only mounts it.
+            # Without -f, mkfs.xfs refuses a volume that carries any other filesystem.
+            id=$(sudo blkid -p -o value -s LABEL /dev/mapper/z8-pmem-model || true)
+            [[ "$id" == z8-model ]] ||
+                sudo mkfs.xfs -L z8-model -b size=4096 -d su=2m,sw=2 -m reflink=0 /dev/mapper/z8-pmem-model
+            sudo install -d "$volume"
+            sudo bash host/pmem-dax-stripe.sh mount "${found[@]}"
+            sudo xfs_info "$volume"
+            # The hint is for the weights; other directories keep the default allocation.
+            sudo install -d -o "$(id -u)" -g "$(id -g)" "$volume/ds41-llamacpp"
+            sudo xfs_io -c 'extsize 2m' "$volume/ds41-llamacpp"
+            findmnt -M "$volume"
+            df -h "$volume"
+            ;;
+        t3-verify)
+            findmnt -rn -M "$volume" -t xfs -O dax=always || fail 'Run t3-volume first.'
+            names=$(named_namespaces '.daxregion.devices[0].chardev' z8-tier0 z8-tier1)
+            mapfile -t found <<< "$names"
+            [[ -c "/dev/${found[0]}" && -c "/dev/${found[1]}" ]] ||
+                fail 'Both tier namespaces must still be devdax devices, not system memory.'
+            mkdir -p -- "$evidence"
+            rm -f -- "$evidence/burnin.sha256"
+            hold_sudo
+            sudo env PMEM_TEST_FILE="$volume/burnin.bin" PMEM_TEST_SIZE=400G fio --eta=always host/pmem-fsdax.fio
+            sudo xfs_io -r -c 'statx -r' "$volume/burnin.bin"
+            for size in 8G 448G; do
+                for id in "${found[@]}"; do
+                    sudo env PMEM_TEST_DAX="/dev/$id" PMEM_TEST_SIZE="$size" fio --eta=always host/pmem-devdax.fio
+                done
+            done
+            for id in MediaTemperature PercentageRemaining; do sudo ipmctl show -sensor "$id"; done
+            sudo ipmctl show -error Thermal -dimm
+            sudo ipmctl show -error Media -dimm
+            kernel_events
+            # t3-persist compares this boot with its own, so that the check always spans a restart.
+            cp -- /proc/sys/kernel/random/boot_id "$evidence/burnin.boot"
+            # shellcheck disable=SC2024
+            sudo sha256sum "$volume/burnin.bin" > "$evidence/burnin.sha256"
+            sync
+            cat -- "$evidence/burnin.sha256"
+            ;;
+        t3-persist)
+            [[ -s "$evidence/burnin.sha256" ]] || fail 'Run t3-verify first; it writes the test file and its checksum.'
+            ! cmp -s -- /proc/sys/kernel/random/boot_id "$evidence/burnin.boot" ||
+                fail 'Shut down, cut the AC power and start again before this check.'
+            names=$(named_namespaces .uuid z8-model0 z8-model1)
+            mapfile -t found <<< "$names"
+            sudo bash host/pmem-dax-stripe.sh mount "${found[@]}"
+            hold_sudo
+            sudo sha256sum -c "$evidence/burnin.sha256"
+            sudo rm -- "$volume/burnin.bin"
+            sudo bash host/pmem-dax-stripe.sh unmount "${found[@]}"
+            # I4 reads this copy of the UUIDs again.
+            sed -e "s/^Z8_PMEM_FS0=.*/Z8_PMEM_FS0=${found[0]}/" -e "s/^Z8_PMEM_FS1=.*/Z8_PMEM_FS1=${found[1]}/" \
+                host/pmem-model.env.example > "$HOME/z8-burnin/pmem-model.env"
+            sudo install -d -m 0755 /etc/z8-storage
+            sudo install -m 0600 "$HOME/z8-burnin/pmem-model.env" /etc/z8-storage/
+            sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-device-wait.sh /usr/local/sbin/
+            sudo install -m 0644 host/systemd/z8-pmem-model.service /etc/systemd/system/
+            sudo systemctl daemon-reload
+            sudo systemctl enable --now z8-pmem-model.service
+            findmnt -M "$volume"
             ;;
         t3-pmem)
             sudo ipmctl show -units GiB -socket
@@ -659,7 +750,7 @@ step="${1:---help}"
 case "$step" in
     --help|-h) usage; exit 0 ;;
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
-    t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-pmem|\
+    t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-pmem|\
     t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;

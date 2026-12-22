@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import os
 import re
@@ -290,6 +291,112 @@ ata-HC620-1
         "ndctl create-namespace -r region0 -m devdax --align=2M --name=z8-tier1",
         "ndctl list -RNXu"]
 
+    # The volume steps find the namespaces by name, so that nobody types a UUID.
+    volume, boot_id, dev = root / "srv/pmem-model", root / "boot_id", root / "dev"
+    text = fixture.read_text()
+    for old, new in (("/srv/pmem-model", str(volume)), ("/proc/sys/kernel/random/boot_id", str(boot_id)),
+                     ('-c "/dev/${', f'-f "{dev}/${{'), ("/etc/z8-storage", f"{root}/etc/z8-storage"),
+                     ("/usr/local/sbin/", f"{root}/sbin/")):
+        assert old in text, old
+        text = text.replace(old, new)
+    fixture.write_text(text)
+    (root / "sbin").mkdir()
+    (root / "etc/systemd/system").mkdir(parents=True, exist_ok=True)
+    (fixture_host / "systemd").mkdir(exist_ok=True)
+    for name in ("pmem-model.env.example", "pmem-device-wait.sh", "systemd/z8-pmem-model.service"):
+        (fixture_host / name).write_text((script.parent / name).read_text())
+    calls = root / "volume.log"
+    record = 'printf "%s %s\\n" "${0##*/}" "$*" >> "$Z8_FIXTURE/volume.log"\n'
+    stub(fixture_host / "pmem-dax-stripe.sh", record)
+    stub(fake_bin / "ndctl", 'cat "$Z8_FIXTURE/namespaces.json"')
+    stub(fake_bin / "blkid", 'cat "$Z8_FIXTURE/label" 2>/dev/null || exit 2')
+    for tool in ("mkfs.xfs", "xfs_info", "xfs_io", "ipmctl"):
+        stub(fake_bin / tool, record)
+    stub(fake_bin / "fio", record + 'echo "${PMEM_TEST_FILE:-$PMEM_TEST_DAX} $PMEM_TEST_SIZE" >> "$Z8_FIXTURE/volume.log"\n'
+                                    '[[ ! -e "$Z8_FIXTURE/bad-fio" ]]')
+    stub(fake_bin / "findmnt", '[[ ! -e "$Z8_FIXTURE/unmounted" ]]')
+    stub(fake_bin / "sha256sum", record + 'if [[ "$1" == -c ]]; then [[ ! -e "$Z8_FIXTURE/bad-sum" ]]; else echo "cafe  $1"; fi')
+    ids = {name: f"{digit * 8}-{digit * 4}-{digit * 4}-{digit * 4}-{digit * 12}"
+           for name, digit in (("z8-model0", "a"), ("z8-model1", "b"), ("z8-tier0", "c"), ("z8-tier1", "d"))}
+    # ndctl lists socket 1 first on this machine.
+    listing = [{"dev": f"namespace{name[-1]}", "name": name, "uuid": ids[name],
+                **({"daxregion": {"devices": [{"chardev": f"dax{name[-1]}.1"}]}} if "tier" in name else {})}
+               for name in ("z8-tier1", "z8-model1", "z8-tier0", "z8-model0")]
+    models = f"{ids['z8-model0']} {ids['z8-model1']}"
+
+    for namespaces, message in (("", "Run t3-namespaces first"), (json.dumps(listing[:3]), "named z8-model0, found 0"),
+                                (json.dumps(listing + listing[3:]), "named z8-model0, found 2")):
+        (root / "namespaces.json").write_text(namespaces)
+        result = run("t3-volume", target=fixture)
+        assert result.returncode != 0 and message in result.stdout and not calls.exists(), result.stdout
+    (root / "namespaces.json").write_text(json.dumps(listing))
+    result = run("t3-volume", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The fixture turns every " -b " into " -f ", see above.
+    mkfs = "mkfs.xfs -L z8-model -f size=4096 -d su=2m,sw=2 -m reflink=0 /dev/mapper/z8-pmem-model"
+    opened = [f"pmem-dax-stripe.sh create {models}", f"pmem-dax-stripe.sh mount {models}", f"xfs_info {volume}",
+              f"xfs_io -c extsize 2m {volume}/ds41-llamacpp"]
+    assert calls.read_text().splitlines() == [opened[0], mkfs, *opened[1:]], calls.read_text()
+    # The second run mounts the filesystem of the first one and never formats it again.
+    calls.unlink()
+    (root / "label").write_text("z8-model\n")
+    result = run("t3-volume", target=fixture)
+    assert result.returncode == 0 and calls.read_text().splitlines() == opened, result.stdout + result.stderr
+
+    calls.unlink()
+    boot_id.write_text("first\n")
+    result = run("t3-persist", target=fixture)
+    assert result.returncode == 2 and "Run t3-verify first" in result.stdout, result.stdout
+    (root / "unmounted").touch()
+    result = run("t3-verify", target=fixture)
+    assert result.returncode == 2 and "Run t3-volume first" in result.stdout, result.stdout
+    (root / "unmounted").unlink()
+    result = run("t3-verify", target=fixture)
+    assert result.returncode == 2 and "must still be devdax" in result.stdout and not calls.exists(), result.stdout
+    for name in ("dax0.1", "dax1.1"):
+        (dev / name).touch()
+    # A failed read-back leaves no checksum behind for t3-persist.
+    (root / "bad-fio").touch()
+    result = run("t3-verify", target=fixture)
+    evidence = root / "z8-burnin/pmem"
+    assert result.returncode == 1 and not (evidence / "burnin.sha256").exists(), result.stdout
+    (root / "bad-fio").unlink()
+    calls.unlink()
+    result = run("t3-verify", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    burnin = f"{volume}/burnin.bin"
+    dax_runs = [line for size in ("8G", "448G") for name in ("dax0.1", "dax1.1")
+                for line in ("fio --eta=always host/pmem-devdax.fio", f"/dev/{name} {size}")]
+    assert calls.read_text().splitlines() == [
+        "fio --eta=always host/pmem-fsdax.fio", f"{burnin} 400G", f"xfs_io -r -c statx -r {burnin}", *dax_runs,
+        "ipmctl show -sensor MediaTemperature", "ipmctl show -sensor PercentageRemaining",
+        "ipmctl show -error Thermal -dimm", "ipmctl show -error Media -dimm", f"sha256sum {burnin}"], calls.read_text()
+    assert (evidence / "burnin.sha256").read_text() == f"cafe  {burnin}\n"
+
+    # The check needs a restart, and a file that changed stays where it is.
+    calls.unlink()
+    result = run("t3-persist", target=fixture)
+    assert result.returncode == 2 and "cut the AC power" in result.stdout and not calls.exists(), result.stdout
+    boot_id.write_text("second\n")
+    Path(burnin).write_text("test data")
+    (root / "bad-sum").touch()
+    result = run("t3-persist", target=fixture)
+    (root / "bad-sum").unlink()
+    assert result.returncode == 1 and Path(burnin).exists() and "unmount" not in calls.read_text(), result.stdout
+    calls.unlink()
+    (root / "systemctl.log").unlink(missing_ok=True)
+    result = run("t3-persist", target=fixture)
+    assert result.returncode == 0 and not Path(burnin).exists(), result.stdout + result.stderr
+    assert calls.read_text().splitlines() == [
+        f"pmem-dax-stripe.sh mount {models}", f"sha256sum -c {evidence}/burnin.sha256",
+        f"pmem-dax-stripe.sh unmount {models}"], calls.read_text()
+    filled = f"Z8_PMEM_FS0={ids['z8-model0']}\nZ8_PMEM_FS1={ids['z8-model1']}\nZ8_PMEM_DEVICE_WAIT=90\n"
+    assert (root / "etc/z8-storage/pmem-model.env").read_text() == filled
+    assert (root / "z8-burnin/pmem-model.env").read_text() == filled
+    assert (root / "sbin/pmem-dax-stripe.sh").exists() and (root / "sbin/pmem-device-wait.sh").exists()
+    assert (root / "systemctl.log").read_text().splitlines() == ["daemon-reload", "enable --now z8-pmem-model.service"]
+    (root / "systemctl.log").unlink()
+
     net = root / "net"
     nic = net / "enp1s0"
     (nic / "device").mkdir(parents=True)
@@ -364,12 +471,12 @@ else:
     assert result.returncode == 1 and not stress_log.exists(), result.stdout + result.stderr
     assert "package-1 may draw 266.5 W in bursts" in result.stdout and "t1-power-limit" in result.stdout, result.stdout
     # One command applies the level and keeps it after a reboot: the script, the boot unit and the saved level.
-    (fixture_host / "systemd").mkdir()
+    (fixture_host / "systemd").mkdir(exist_ok=True)
     unit = script.with_name("systemd") / "z8-cpu-power-limit.service"
     (fixture_host / "systemd" / unit.name).write_text(unit.read_text())
     example = script.with_name("z8-cpu-power.env.example").read_text()
     (fixture_host / "z8-cpu-power.env.example").write_text(example)
-    (root / "etc/systemd/system").mkdir(parents=True)
+    (root / "etc/systemd/system").mkdir(parents=True, exist_ok=True)
     saved, installed = root / "etc/z8-cpu-power.env", root / "libexec/z8-cpu-power-limit"
     services = root / "systemctl.log"
     level = lambda: [line for line in saved.read_text().splitlines() if not line.startswith("#")]
