@@ -253,27 +253,17 @@ bash host/run-step.sh t3-pmem
 
 这次运行覆盖 Quick、Config、Security、FW。Security 结果对照实际冻结/锁定策略；未预期的告警、region 缺失、介质错误增量或训练失败先处理。需要按模块复查时用 `sudo ipmctl start -diagnostic Quick -dimm 0xNNNN`，DIMM ID 用工具实际返回值。验收前后保存传感器的 Media/Controller 温度和模块报告的阈值，并记录有无节流，使用该批模块/固件阈值。 [Intel ipmctl 命令](https://www.intel.com/content/www/us/en/support/articles/000032861/technologies/memory-and-storage.html) · [诊断参数](https://docs.pmem.io/ipmctl-user-guide/debug/run-diagnostic)
 
-2. 用 **fsdax 文件与 devdax 设备分别做持久写入和 CRC32C 回读**。装 Ubuntu 26.04 amd64 的 fio 3.41-2，按 [PMem 工具清单](PMEM.md) 核 `libpmem` / `dev-dax`。按 [正式模型卷](PMEM.md#模型卷) 创建双路条带，在该卷写入并校验一份 400 GiB 测试文件，两个成员各承受约 200 GiB 的写入。对两个约 500 GiB 的 devdax 仅在全新、未 kmem online 且可清空的 namespace 执行，先 8 GiB，再约 448 GiB 或按可用量下调。2 MiB 的块大小与 devdax 对齐一致。切勿把正在用的生产设备代入 fio。
+2. 用 **fsdax 文件与 devdax 设备分别做持久写入和 CRC32C 回读**。装 Ubuntu 26.04 amd64 的 fio 3.41-2，按 [PMem 工具清单](PMEM.md) 核 `libpmem` / `dev-dax`。先按 [正式模型卷](PMEM.md#模型卷) 执行 `t3-volume` 建好双路条带，再执行：
 
 ```bash
-(
-    set -e
-    logs="$HOME/z8-burnin/pmem"
-    mkdir -p "$logs"
-    findmnt -rn -M /srv/pmem-model -t xfs -O dax=always
-    sudo env PMEM_TEST_FILE=/srv/pmem-model/burnin.bin PMEM_TEST_SIZE=400G \
-        fio --output-format=json --output="$logs/pmem-fsdax-verify.json" host/pmem-fsdax.fio
-)
+bash host/run-step.sh t3-verify
 ```
 
-```bash
-logs="$HOME/z8-burnin/pmem"
-sudo env PMEM_TEST_DAX=/dev/REPLACE_FIRST_DAX PMEM_TEST_SIZE=8G \
-    fio --output-format=json --output="$logs/pmem-devdax0-quick.json" host/pmem-devdax.fio
-# 用两个实际设备和各轮容量分别运行 devdax job，每轮使用不同的输出文件。
-```
+这一步在模型卷写入并校验一份 400 GiB 的测试文件，两个成员各承受约 200 GiB 的写入；再对两个 devdax 各跑 8 GiB 和 448 GiB。**devdax 上的内容会被全部覆盖**，只在全新、未转 kmem 的 namespace 上执行，已转成系统内存的设备它会拒绝。2 MiB 的块大小与 devdax 对齐一致。最后打印介质温度、剩余寿命和热/介质错误记录，并把测试文件的 SHA-256 存到 `~/z8-burnin/pmem/`。
 
-对 fsdax 做跨重启持久性检查。先执行 `sudo sha256sum /srv/pmem-model/burnin.bin > "$HOME/z8-burnin/pmem/burnin.sha256"`，`sync`、干净关机后切 AC。重新启动临时系统后，填回两个 fsdax UUID，执行 `sudo bash host/pmem-dax-stripe.sh mount "$FS0_UUID" "$FS1_UUID"` 挂载，再执行 `sudo sha256sum -c "$HOME/z8-burnin/pmem/burnin.sha256"`。测试后检查 fio `error=0`、校验一致，ipmctl 介质/热日志无新增错误。通过后移除本次 `/srv/pmem-model/burnin.bin`，保留 SanDisk 上的日志与校验值。按 [模型挂载服务](PMEM.md#交给启动服务)完成 T3 的挂载交接。 [fio PMDK 文件引擎](https://github.com/axboe/fio/blob/master/engines/libpmem.c) · [fio devdax 引擎](https://github.com/axboe/fio/blob/master/engines/dev-dax.c)
+放行要求是五次 fio 都是 `err= 0`，没有本次新增的介质或热错误，`statx` 一段里 `stat.attributes` 含 DAX 位 `0x200000`。
+
+接着做跨断电的持久性检查：正常关机后切 AC，重新启动临时系统，执行 `t3-persist`。它核对 SHA-256，一致后删除测试文件并完成[挂载交接](PMEM.md#交给启动服务)。 [fio PMDK 文件引擎](https://github.com/axboe/fio/blob/master/engines/libpmem.c) · [fio devdax 引擎](https://github.com/axboe/fio/blob/master/engines/dev-dax.c)
 
 3. 按 [PMem 转 kmem](PMEM.md#剩余-pmem-转-kmem) 启动到 `memhp_default_state=offline`，两个 devdax 上线为 Movable 后用 `numactl -H` 查两个慢节点。逐节点对实测的慢节点号运行 `numactl --membind=慢节点号 stressapptest -s 7200 -M 131072 -m 12 -W`，用 `numastat -p` 核实际分配，并保存当轮的 PMem 温度和介质错误计数。
 
