@@ -54,7 +54,7 @@ PMem 的料号、原配置和插回时的注意事项见 [PMem 的到货状态](
 | 2 | x16→x8/x8 直通板 | Gen3 x16，Bifurcation 选 x8/x8，两张 V100，各 x8 |
 | 3 | x16→x8/x8 直通板 | Gen3 x16，由第二颗 CPU 提供，Bifurcation 选 x8/x8，两张 V100，各 x8 |
 | 4 | Quadro P1000 | 主显示设备，显示器/虚拟头接在这里 |
-| 5 | D4800X 1.5 TB U.2 + PCIe 转接卡与风扇 | 硬改为单口 Gen3 x4，槽 5 直连 CPU0；核实际路径、序列号和散热 |
+| 5 | D4800X 1.5 TB U.2 + PCIe 转接卡与风扇 | 双口盘，槽 5 直连 CPU0。到货时说已硬改为单口 x4，[实测为 Gen3 x2](BURN-IN.md#p4618-链路与双控制器)，按 x2 使用 |
 | 6 | 空，槽 5 转接卡和风扇占用相邻空间 | 保持空槽 |
 | 7 | AX210 转接卡（无线过渡） | x4 槽，Wi-Fi 实际 x1；蓝牙需 USB 线/接头。有线验收后关机拔卡，槽位空出 |
 
@@ -173,7 +173,7 @@ sudo journalctl -kb -o short-monotonic | grep -Ei 'ahci|ata[0-9]+:.*(link up|SAT
 HC620 把盘面划成许多区，大部分区要求从写入指针起顺序写。**ZAC** 是 SATA 盘报告这些区、执行相关操作的一套命令。这里要确认 Linux 经过实际的 AHCI 端口、数据线和盘架，能识别这条写入限制并读到盘区表。确认后每对 HC620 + D4800X 交给 dm-zoned。SATA0–3 切成裸冷库分片，SATA4–6 交给 ZFS。下列查询只读。 [Linux dm-zoned 说明](https://www.kernel.org/doc/html/latest/admin-guide/device-mapper/dm-zoned.html)
 
 1. 在上面的 `lsblk` 找到 HC620 的序列号和设备名。本机七块盘的型号都是 `HSH721414ALE6M0`，是 512e 版本，应报告 `TRAN=sata`、`ZONED=host-managed`、`LOG-SEC=512` 和 `PHY-SEC=4096`；2026-12-11 现场用 `lsblk` 核实七块都是 `512 / 4096`。后两项分别是系统寻址扇区和物理扇区的字节数。WD 的型号规则里 `E6` 是 512e SATA，`N6` 是 4Kn SATA，4Kn 版本两项都报 4096。两种版本的物理扇区都是 4096 字节。dm-zoned 不管后端的扇区大小，对上一律提供 4096 字节的扇区，所以冷库分片和 ZFS 用哪种版本都一样。方案原先按 4Kn 写，`z8-storage format` 现在按物理扇区 4096 字节识别 HC620。 [WD HC620 规格表第 2 页，经销商转存](https://cdn.blueally.com/hdstorageworks/datasheets/data-sheet-ultrastar-dc-hc620.pdf) · [dm-zoned 的扇区大小](https://www.kernel.org/doc/html/latest/admin-guide/device-mapper/dm-zoned.html)
-2. 把下面的 `/dev/sdX` 换成该序列号对应的**整盘**，例如 `/dev/sdb`。第一条从盘头查两个区。第二条从标准 14 TB HC620 的第 525 个区开始查两个区。WD 手册给出盘头 524 个普通区、每区 256 MiB，所以第二条的偏移是 `524 × 256 MiB ÷ 512 B = 274726912`。这里的偏移单位由 blkzone 固定为 512 B，即使盘是 4Kn 也用这个数。
+2. `t4-hdd-status` 会数出每块盘的普通区和顺序区，七块盘一次查完。要单独细看一块时，先装 `util-linux-extra`（`blkzone` 在这个包里），再把下面的 `/dev/sdX` 换成该序列号对应的**整盘**，例如 `/dev/sdb`。第一条从盘头查两个区。第二条从标准 14 TB HC620 的第 525 个区开始查两个区。WD 手册给出盘头 524 个普通区、每区 256 MiB，所以第二条的偏移是 `524 × 256 MiB ÷ 512 B = 274726912`。这里的偏移单位由 blkzone 固定为 512 B，即使盘是 4Kn 也用这个数。
 
    ```bash
    disk=/dev/sdX

@@ -293,9 +293,11 @@ bash host/run-step.sh t3-verify
 bash host/run-step.sh t4-nvme
 ```
 
-结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度和该端口声明的最大宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x4`。
+结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度和该端口声明的最大宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x2 (max x4)`。
 
-**本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常，但盘和主板端口两侧都只协商到 `x2`，而盘声明的最大宽度是 x4，原因待查：先在下一次断电时重插盘和转接卡。Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按每块 200 多 MB/s 估，全速合计约 1.6 GB/s，所以重插后仍是 `x2` 也可以按现有设计继续。
+**本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常。
+
+**D4800X 按 Gen3 x2 使用。** 盘声明的最大宽度是 x4，盘和主板端口两侧都只协商到 `x2`，读测的 1797 MB/s 也与 x2 相符。不关机对它做一次总线复位、让链路重新协商，仍是 `x2`。这块盘出厂是 2x2 双口，有买家报告没改过的 D4800X 接单口 x4 也只有 x2；硬改改了哪里、为什么没有得到 x4，没有查明。Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按 WD 标称的 233 MB/s 算，合计约 1.63 GB/s，现有设计够用，不再追查。 [Intel D4800X 简报](https://www.intel.com/content/dam/www/public/us/en/documents/product-briefs/optane-ssd-dc-d4800x-product-brief.pdf) · [买家报告](https://forum.level1techs.com/t/i-bought-an-optane-ssd-and-i-dont-know-how-to-use-it/188675?page=2)
 
 预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
@@ -311,7 +313,9 @@ bash host/run-step.sh t4-nvme-read
 
 临时系统在 USB 盘上，机器里的 NVMe 盘只有 P4618 的两半和 D4800X。脚本自己找这三块，数目不对就停下；逐个采集 SMART、只读五分钟、再采 SMART，不写盘。SMART 的非零位掩码会留在日志，三个端点仍都会尝试读测，整步最终报非零。
 
-记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x4 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
+**本机 2026-12-24 通过，`exit 0`。** 每块盘顺序读五分钟，风扇最低转速 30：D4800X 1797 MB/s，21 → 27 °C；P4618 两半都是 3353 MB/s，分别为 28 → 37 °C 和 34 → 40 °C。
+
+记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x2 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
 
 ### 七块 HC620 并行慢扫
 
@@ -325,7 +329,7 @@ bash host/run-step.sh t4-nvme-read
 bash host/run-step.sh t4-hdd-status
 ```
 
-输出末尾的 `[Self-test summary]` 每盘几行：总体健康、自检状态和剩余百分比、5/9/197/198/199 五项属性、最新一条自检记录、当前温度。五项依次是重映射扇区、通电小时数、待处理扇区、不可校正扇区和 SATA CRC 错误，行尾是原始值。完整的 `smartctl -x` 报告在它上面，也在日志里。
+输出末尾的 `[Self-test summary]` 每盘几行：普通区和顺序区的个数、总体健康、自检状态和剩余百分比、5/9/197/198/199 五项属性、最新一条自检记录、当前温度。五项依次是重映射扇区、通电小时数、待处理扇区、不可校正扇区和 SATA CRC 错误，行尾是原始值。完整的 `smartctl -x` 报告在它上面，也在日志里。
 
 确认各盘没有正在运行的自检后发起七盘自检。
 
