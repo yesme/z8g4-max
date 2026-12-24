@@ -95,6 +95,7 @@ esac
     for port, width in zip((ports, *ports.parents), (4, 4, 8, 8)):
         (port / "current_link_speed").write_text("8.0 GT/s PCIe\n")
         (port / "current_link_width").write_text(f"{width}\n")
+        (port / "max_link_width").write_text("8\n")
     (ports / "numa_node").write_text("0\n")
     controller = root / "nvme/nvme0"
     controller.mkdir(parents=True)
@@ -109,9 +110,9 @@ esac
     result = run("t4-nvme", target=nvme_fixture)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.split("[nvme0] ")[1].splitlines()
-    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4",
-                           "  0000:18:01.0  8.0 GT/s PCIe x4", "  0000:17:00.0  8.0 GT/s PCIe x8",
-                           "  0000:16:00.0  8.0 GT/s PCIe x8", "  Percentage Used:    3%"], summary
+    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4 (max x8)",
+                           "  0000:18:01.0  8.0 GT/s PCIe x4 (max x8)", "  0000:17:00.0  8.0 GT/s PCIe x8 (max x8)",
+                           "  0000:16:00.0  8.0 GT/s PCIe x8 (max x8)", "  Percentage Used:    3%"], summary
 
     # The drive steps find the seven host-managed drives themselves and leave every other SATA device alone.
     drives = [diskdir / f"ata-HC620-{number}" for number in range(7)]
