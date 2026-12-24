@@ -2,7 +2,7 @@
 
 2026 年 11 月 16 日 · v2.22 实施版
 
-主机名 `jackywang-xubuntu-max`，登录用户 `jackywang`。按双 8269CY、192 GiB DDR4、12×128 GiB PMem、4×V100 16 GB 和给定的槽位、SATA 接法部署。P4618 的 RAID0/XFS 承担系统、工作树和 Buildbarn 热层。槽 5 的实物为 Intel D4800X 1.5 TB U.2，已硬改为单口 Gen3 x4，装在 PCIe 转接卡上并加风扇。SATA0–3 与 D4800X p5 裸索引组成可重建的冷 CAS。SATA4–6 与 p9 special 组成归档池。模型从首装开始直接放在 App Direct。PMem 从 T3 起使用正式条带。
+主机名 `jackywang-xubuntu-max`，登录用户 `jackywang`。按双 8269CY、192 GiB DDR4、12×128 GiB PMem、4×V100 16 GB 和给定的槽位、SATA 接法部署。P4618 的 RAID0/XFS 承担系统、工作树和 Buildbarn 热层。槽 5 的实物为 Intel D4800X 1.5 TB U.2 双口盘，实测链路为 Gen3 x2，装在 PCIe 转接卡上并加风扇。SATA0–3 与 D4800X p5 裸索引组成可重建的冷 CAS。SATA4–6 与 p9 special 组成归档池。模型从首装开始直接放在 App Direct。PMem 从 T3 起使用正式条带。
 
 将本仓库克隆或解压到目标 Linux 的普通用户目录。所有相对路径的操作默认从 `z8-kit` 根目录执行。机旁操作从 [上机操作顺序](z8-kit/host/FIRST-BOOT.md) 开始。本页第 1 节供查看整条路线，第 2–3 节保存硬件与系统配置依据。
 
@@ -67,7 +67,7 @@ DIMM 上的 **PMem100** 在 T3 验，测试时提交的 goal 和 namespace 供�
 | 2 | x16→x8/x8 直通卡，接两张 V100 |
 | 3 | x16→x8/x8 直通卡，接两张 V100 |
 | 4 | P1000，主显示 |
-| 5 | D4800X，Gen3 x4 |
+| 5 | D4800X，实测 Gen3 x2 |
 | 6 | 空，被槽 5 的转接卡和风扇挡住 |
 | 7 | AX210 过渡，蓝牙经内部 USB。有线确认后拔卡，槽位空出 |
 | SATA0–6 / SATA7 | 7×HC620 SATA / 原装光驱 |

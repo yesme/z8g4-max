@@ -267,13 +267,19 @@ host_managed_drives() {
 
 # Print the full SMART report of each drive, then the few lines that tell how its self-test stands.
 hdd_status() {
-    local disk report status result=0 summary=''
+    local disk report status zones result=0 summary=''
     set +x
     for disk in "$@"; do
         status=0
         report=$(sudo smartctl -x "$disk") || status=$?
         printf '%s\n' "$report"
         summary+="${disk##*/}"$'\n'
+        # dm-zoned needs both kinds: the few zones at the start for random writes, all others for sequential ones.
+        zones=$(sudo blkzone report "$disk" | awk '
+            /CONVENTIONAL/ { random++ }
+            /SEQ_WRITE_REQUIRED/ { sequential++ }
+            END { printf "%d conventional, %d sequential", random, sequential; exit !(random && sequential) }') || result=1
+        summary+="  Zones: $zones"$'\n'
         if (( status )); then
             summary+="  smartctl status: $status (bitmask)"$'\n'
             result=1
@@ -672,7 +678,7 @@ EOF
                 size=$(lsblk -bdnro SIZE,ZONED -- "$disk")
                 [[ "$size" =~ ^14[0-9]{12}\ host-managed$ ]] || fail "Expected a 14 TB host-managed drive: $disk ($size)"
             done
-            lsblk -d -o NAME,MODEL,SERIAL,SIZE,ZONED "$@"
+            lsblk -d -o NAME,MODEL,SERIAL,SIZE,ZONED,LOG-SEC,PHY-SEC "$@"
             if [[ "$step" == t4-hdd-start ]]; then
                 # A start by mistake must not throw away the progress of tests that are already running.
                 for disk in "$@"; do
@@ -681,6 +687,7 @@ EOF
                 done
                 for disk in "$@"; do sudo smartctl -t long "$disk" || result=1; done
             else
+                command -v blkzone >/dev/null || sudo apt-get install util-linux-extra
                 hdd_status "$@" || result=1
             fi
             return "$result"

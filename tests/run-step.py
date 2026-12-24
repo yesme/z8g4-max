@@ -124,7 +124,7 @@ case "$*" in
     "-dnro TYPE -- "*) if [[ "$*" == *-part* ]]; then echo part; else echo disk; fi ;;
     "-bdnro SIZE,ZONED -- "*)
         if [[ "$*" == *HC620* ]]; then echo '14000519643136 host-managed'; else echo '512110190592 none'; fi ;;
-    "-d -o NAME,MODEL,SERIAL,SIZE,ZONED "*) echo drive-table ;;
+    "-d -o NAME,MODEL,SERIAL,SIZE,ZONED,LOG-SEC,PHY-SEC "*) echo drive-table ;;
     *) exit 2 ;;
 esac
 """)
@@ -136,6 +136,9 @@ case "$1" in
     *) exit 2 ;;
 esac
 """)
+    zone = "  start: 0x0, len 0x080000, cap 0x080000, wptr 0x000000 reset:0 non-seq:0, zcond: 0(nw) [type: %s]\n"
+    (root / "zones").write_text(zone % "1(CONVENTIONAL)" + 3 * (zone % "2(SEQ_WRITE_REQUIRED)"))
+    stub(fake_bin / "blkzone", '[[ "$1" == report && "$2" == *HC620* ]]; cat "$Z8_FIXTURE/zones"')
     idle = "Self-test execution status:      (   0)\tThe previous self-test routine completed\n\t\t\t\t\twithout error.\n"
     busy = "Self-test execution status:      ( 249)\tSelf-test routine in progress...\n\t\t\t\t\t90% of test remaining.\n"
     (root / "smart-capabilities").write_text(idle)
@@ -169,6 +172,7 @@ esac
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.split("[Self-test summary]\n")[1]
     assert summary.startswith("""ata-HC620-0
+  Zones: 1 conventional, 3 sequential
   SMART overall-health self-assessment test result: PASSED
   Self-test execution status: ( 249) Self-test routine in progress...
     90% of test remaining.
@@ -189,6 +193,10 @@ ata-HC620-1
     assert result.returncode == 1 and result.stdout.count("  smartctl status: 64 (bitmask)") == 7, result.stdout
     result = run("t4-hdd-status", *map(str, drives), target=fixture)
     assert result.returncode == 0 and result.stdout.count("\nata-HC620-") == 7, result.stdout
+    # A drive without sequential zones cannot be the one that dm-zoned is planned for.
+    (root / "zones").write_text(zone % "1(CONVENTIONAL)")
+    result = run("t4-hdd-status", target=fixture)
+    assert result.returncode == 1 and result.stdout.count("Zones: 1 conventional, 0 sequential") == 7, result.stdout
     result = run("t4-hdd-status", *map(str, drives[:6]), target=fixture)
     assert result.returncode == 2 and "Supply the seven SATA by-ids" in result.stdout
     drives[3].unlink()

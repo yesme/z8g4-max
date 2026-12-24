@@ -29,7 +29,7 @@ sudo dmzadm --version
 ls -l /dev/disk/by-id/ata-* /dev/disk/by-id/nvme-*
 ```
 
-Xubuntu 26.04.1 使用 Linux 7.0 GA。保留内核选定的磁盘调度器，zone write plugging 在块层负责顺序区写入顺序。Ubuntu 的 `dm-zoned-tools` 是 2.2.2 系列，OpenZFS 是 2.4.1 系列。记录当前 ABI。七块 HC620 应为 SATA 4Kn、`host-managed`，一个区 256 MiB。用 SATA0 的整盘 by-id 替换样例，其余盘照做。前一条区报告是 conventional，后一条是 sequential write required。 [官方镜像清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Linux 顺序区写入](https://zonedstorage.io/docs/linux/sched)
+Xubuntu 26.04.1 使用 Linux 7.0 GA。保留内核选定的磁盘调度器，zone write plugging 在块层负责顺序区写入顺序。Ubuntu 的 `dm-zoned-tools` 是 2.2.2 系列，OpenZFS 是 2.4.1 系列。记录当前 ABI。七块 HC620 是 SATA 512e、`host-managed`，一个区 256 MiB。`blkzone` 在 `util-linux-extra` 包里。用 SATA0 的整盘 by-id 替换样例，其余盘照做。前一条区报告是 conventional，后一条是 sequential write required。 [官方镜像清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Linux 顺序区写入](https://zonedstorage.io/docs/linux/sched)
 
 ```bash
 disk=/dev/disk/by-id/ata-REPLACE_SATA0
