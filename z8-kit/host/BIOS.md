@@ -61,7 +61,7 @@ PMem 的料号、原配置和插回时的注意事项见 [PMem 的到货状态](
 **为什么这样插。** 槽 2、4、5、7 接 CPU0，槽 1、3、6 接 CPU1，SATA 和板载网口经芯片组接 CPU0。D4800X 给机械盘做写缓存，放在 CPU0 一侧少跨一次 CPU；跨 CPU 只多约 0.1 微秒，盘读一次的典型延迟是 22 微秒，所以放得稳比放在哪颗 CPU 更要紧。2026-12-24 试过别的插法：
 
 - **D4800X 在槽 7**：链路正常，但机箱立起来后风扇会碰到底板。
-- **P1000 在槽 6**：启用这个槽后开机报三长三短，HP 服务手册第 83 页的解释是等待图形初始化超时。原因没有查，P1000 留在槽 4。
+- **D4800X 在槽 4，P1000 在槽 6**：当时槽 6 在 F10 里还是 `Disable`，显卡用不了，开机报三长三短。HP 服务手册第 83 页的解释是等待图形初始化超时。槽 6 随后已启用，这个插法没有再试。它不会更快：槽 4 和槽 5 都接 CPU0，盘最多只用 x4。槽 5 放不稳时可以用它，先在 F10 启用槽 6，再把主显卡改成槽 6。
 
 [HP 白皮书第 6–7 页，槽位归属](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=6) · [HP 服务手册](https://kaas.hpcloud.hp.com/pdf-public/pdf_6792418_en-US-1.pdf) · [Intel D4800X 简报](https://www.intel.com/content/dam/www/public/us/en/documents/product-briefs/optane-ssd-dc-d4800x-product-brief.pdf)
 
