@@ -245,6 +245,8 @@ bash host/run-step.sh t2-ddr4 0
 
 **本机改用 Linux 压测复查（2026-12-22 决定）。** 现场没有 Ventoy 盘，混插后的 Memtest86+ 先不跑。T2 的 4 个 pass 是在插 PMem 之前做的，插上之后每个通道多了一条 PMem，所以 DDR4 仍要复查一次：kmem 上线后执行 `t2-ddr4 0,1`，两小时，覆盖 192 GiB 里的 144 GiB，同时看 ECC 计数。这一轮有纠错或报错时，再补 Memtest86+。
 
+**本机 2026-12-23 复查通过。** 03:22 开跑，两小时，`exit 0`，照片里能看到的内存条 ECC 计数都是 0。风扇最低转速 30，CPU 峰值 79 / 74 °C。2026-12-11 同一负载是 79 / 78 °C，那时还没有装硬盘和 PMem，所以加装之后 CPU 散热没有变差。不补 Memtest86+。
+
 不带 Ventoy 也能启动 Memtest86+：Ubuntu 的 `memtest86+` 8.00-3 包自带 `/boot/mt86+x64` 和 GRUB 菜单项，菜单项的 ID 是 `memtest86+`。装过这个包的系统执行 `sudo grub-reboot memtest86+` 后重启，只有下一次开机进 Memtest86+。本机还没有这样启动过。 [Ubuntu 26.04 `memtest86+` 的文件列表](https://packages.ubuntu.com/resolute/amd64/memtest86+/filelist)
 
 **本机记录：POST 的内存警告已经消除（2026-12-22）。** 装上 PMem 后每次开机 POST 都报 `Memory Initialization Warning. Warning 89-2 occurred on CPU1-DIMM4 during memory initialization`；2026-12-13 下过 App Direct goal 后又多出四条 `Warning 17-A occurred on CPU1` 和两条 `Warning 17-10 occurred on CPU255`。按 Enter 都能继续进系统。把 CPU1-DIMM4 那条 `NMA1XXD128GQS` 换掉后 `89-2` 消失，重下 goal、CPU1 配通后 `17-A` 和 `17-10` 也消失。HP 的手册和 Intel 公开的头文件里都没有查到这三个码的含义。经过见 [App Direct 操作的本机结果](PMEM.md#3-重启回-xubuntu核对生效再切-namespace)。
@@ -267,7 +269,7 @@ bash host/run-step.sh t3-verify
 
 放行要求是五次 fio 都是 `err= 0`，没有本次新增的介质或热错误，`statx` 一段里 `stat.attributes` 含 DAX 位 `0x200000`。
 
-接着做跨断电的持久性检查：正常关机后切 AC，重新启动临时系统，执行 `t3-persist`。它核对 SHA-256，一致后删除测试文件并完成[挂载交接](PMEM.md#交给启动服务)。 [fio PMDK 文件引擎](https://github.com/axboe/fio/blob/master/engines/libpmem.c) · [fio devdax 引擎](https://github.com/axboe/fio/blob/master/engines/dev-dax.c)
+接着做跨断电的持久性检查：正常关机后切 AC，重新启动临时系统，执行 `t3-persist`。它核对 SHA-256，一致后删除测试文件并完成[挂载交接](PMEM.md#交给启动服务)。**本机 2026-12-23 通过**：五次 fio 都是 `err= 0`，断电后 `t3-persist` 返回 0。这是现场回报的结果。 [fio PMDK 文件引擎](https://github.com/axboe/fio/blob/master/engines/libpmem.c) · [fio devdax 引擎](https://github.com/axboe/fio/blob/master/engines/dev-dax.c)
 
 3. 断电之前先执行 `t3-kmem-setup`，让 [PMem 转 kmem](PMEM.md#剩余-pmem-转-kmem) 和上面的断电复核共用一次断电。开机后先做 `t3-persist`，再执行 `t3-kmem`，两路冷页下沉都要是 `PASS`。然后对两个慢节点一起压测两小时：
 
@@ -275,7 +277,9 @@ bash host/run-step.sh t3-verify
    bash host/run-step.sh t3-kmem-stress
    ```
 
-   它在两个慢节点上交错分配共 256 GiB，结束后打印 PMem 温度、剩余寿命和错误记录。
+   它在两个慢节点上交错分配共 256 GiB，结束后打印 PMem 温度、剩余寿命和错误记录。开头填内存的几分钟没有输出，之后每 10 秒打一行倒计时。
+
+   **本机 2026-12-23 的读数。** 开跑约 10 分钟时，两个慢节点各占 131085 MB，DDR4 节点几乎没有。十二条 PMem 的介质温度是 44–54 °C，模块报告的降速线是 83 °C、关断线是 85 °C，风扇 30 够用。CPU0 71 °C、106 W，CPU1 60 °C、95 W。CPU0 更热是这个负载的表现，紧接着的 `t2-ddr4` 没有这个差别。
 
 4. 做满三次[冷启动计时](PMEM.md#t3-记录-kmem-冷启动时间)。四个 UUID 都已在 `~/z8-burnin/` 的两份 env 里，保留到 I4，然后进入 T4。
 
@@ -283,46 +287,27 @@ bash host/run-step.sh t3-verify
 
 ### P4618 链路与双控制器
 
-先装槽 1 的 P4618，从验机介质启动。记录桥接层次、各端口实际协商宽度和两个 NVMe 序列号，然后再装槽 5 的 D4800X。
+关机断电，槽 1 装 P4618，槽 5 装 D4800X，槽 6 留空，从 SanDisk 启动。两块盘到货时就在这两个槽里，F10 都认到过，所以一次装好。认不全时再拔掉 D4800X 单独查 P4618。
 
 ```bash
-sudo apt install pciutils nvme-cli
-sudo lspci -tv
-sudo lspci -d 10b5:8718 -vv | grep -E '^[0-9a-f]|LnkSta:'
-sudo nvme list
+bash host/run-step.sh t4-nvme
 ```
 
-用 `lspci -tv` 把桥和末端控制器对应起来。预期一条 `LnkSta` 为 `Speed 8GT/s, Width x8` 的主机上行、两条 `Speed 8GT/s, Width x4` 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。若型号过滤无输出，按树里桥的 PCI 地址执行 `sudo lspci -s <BDF> -vv`，核 `LnkSta` 和 `LnkCap`。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
+结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率和宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x4`。
+
+预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
 ### NVMe 健康与 SATA 枚举
 
 按 [SATA 接线与认盘](BIOS.md) 做 1 → 4 → 7 盘冷启动和 SATA7 光驱枚举。七块 HC620 全部在线后，按序列号保存 SATA0–6 对应的整盘 by-id，逐盘查 `ZONED` 和普通区、顺序写区。到此只操作裸设备的识别和测试。D4800X 分区、dm-zoned 格式化、RAIDZ1 建池和 scrub 都在正式安装 I4。
 
-```bash
-sudo apt install nvme-cli smartmontools hdparm fio
-sudo nvme list -v
-lsblk -d -o NAME,MODEL,SERIAL,SIZE,TRAN,ZONED,LOG-SEC,PHY-SEC
-# 核实为两个 3.2 TB P4618 端点及一个 1.5 TB D4800X，换成各自整盘 by-id。
-ssds=(/dev/disk/by-id/nvme-REPLACE_P4618_A
-      /dev/disk/by-id/nvme-REPLACE_P4618_B
-      /dev/disk/by-id/nvme-REPLACE_D4800X)
-for disk in "${ssds[@]}"; do
-    sudo nvme fw-log "$disk"
-    sudo smartctl -x "$disk"
-done
-sudo nvme id-ns -H "${ssds[2]}"
-sudo nvme id-ctrl -H "${ssds[2]}"
-sudo nvme list-subsys "${ssds[2]}"
-sudo blockdev --getsize64 "${ssds[2]}"
-```
-
-记录 NVMe 的 Critical Warning、Available Spare、Percentage Used、Media and Data Integrity Errors。先按 [固件手册](FIRMWARE.md#t4-p4618d4800x-与-hc620) 判定两个 P4618 端点和 D4800X 是否需要更新。若更新，冷启后重新按序列号核两个 P4618 端点及 D4800X，再做以下测试。在上一个命令块的终端里，沿用已核身份的 `ssds` 数组，逐个只读五分钟。压前后比较 SMART 和温度。若内核报 I/O 错误、重置或介质错误增加，处理后重测。SSD 测完再开始 HDD 长自检。
+记录 NVMe 的 Critical Warning、Available Spare、Percentage Used、Media and Data Integrity Errors。先按 [固件手册](FIRMWARE.md#t4-p4618d4800x-与-hc620) 判定两个 P4618 端点和 D4800X 是否需要更新。若更新，冷启后重新按序列号核两个 P4618 端点及 D4800X，再做以下测试，逐个只读五分钟，共 15 分钟。压前后比较 SMART 和温度。若内核报 I/O 错误、重置或介质错误增加，处理后重测。SSD 测完再开始 HDD 长自检。
 
 ```bash
-bash host/run-step.sh t4-nvme-read "${ssds[@]}"
+bash host/run-step.sh t4-nvme-read
 ```
 
-脚本拒绝分区、重复设备和未找到的 by-id，逐个采集 SMART、只读五分钟、再采 SMART。SMART 的非零位掩码会留在日志，三个端点仍都会尝试读测，整步最终报非零。
+临时系统在 USB 盘上，机器里的 NVMe 盘只有 P4618 的两半和 D4800X。脚本自己找这三块，数目不对就停下；逐个采集 SMART、只读五分钟、再采 SMART，不写盘。SMART 的非零位掩码会留在日志，三个端点仍都会尝试读测，整步最终报非零。
 
 记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x4 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
 
