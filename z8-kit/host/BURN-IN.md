@@ -297,7 +297,7 @@ bash host/run-step.sh t4-nvme
 
 **本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常。
 
-**D4800X 按 Gen3 x2 使用。** 盘声明的最大宽度是 x4，盘和主板端口两侧都只协商到 `x2`，读测的 1797 MB/s 也与 x2 相符。不关机对它做一次总线复位、让链路重新协商，仍是 `x2`。这块盘出厂是 2x2 双口，有买家报告没改过的 D4800X 接单口 x4 也只有 x2；硬改改了哪里、为什么没有得到 x4，没有查明。Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按 WD 标称的 233 MB/s 算，合计约 1.63 GB/s，现有设计够用，不再追查。 [Intel D4800X 简报](https://www.intel.com/content/dam/www/public/us/en/documents/product-briefs/optane-ssd-dc-d4800x-product-brief.pdf) · [买家报告](https://forum.level1techs.com/t/i-bought-an-optane-ssd-and-i-dont-know-how-to-use-it/188675?page=2)
+**D4800X 有两条通道没连上，目前是 Gen3 x2。** 盘声明的最大宽度是 x4，盘和主板端口两侧都只协商到 `x2`，读测的 1797 MB/s 也与 x2 相符。不关机对它做一次总线复位、让链路重新协商，仍是 `x2`。这块盘出厂是 2x2 双口，卖家把它改成了单口 x4。按卖家的说法，没改过的盘当前宽度和最大宽度都是 x2，改好的都是 x4，当前 x2、最大 x4 表示通道有问题；本机是最后一种。下次关机时重插盘和转接卡，再执行 `t4-nvme`。仍是 `x2` 就找卖家换转接卡或盘，不挡后面的步骤：Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按 WD 标称的 233 MB/s 算，合计约 1.63 GB/s，x2 对现有设计够用。 [Intel D4800X 简报](https://www.intel.com/content/dam/www/public/us/en/documents/product-briefs/optane-ssd-dc-d4800x-product-brief.pdf)
 
 预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
