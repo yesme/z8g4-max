@@ -30,7 +30,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t3-kmem-stress               Stress 128 GiB on each slow node for two hours
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
-  t4-nvme-read BY_ID BY_ID BY_ID   Read each confirmed whole NVMe device for five minutes
+  t4-nvme                      List the NVMe drives with their PCIe links, firmware and health
+  t4-nvme-read                 Read both P4618 halves and the D4800X for five minutes each
   t4-hdd-status [BY_ID...]      Print the SMART reports of the seven HC620 drives and a self-test summary
   t4-hdd-start [BY_ID...]       Start background Extended SMART tests on those drives; without BY_ID, on the seven found
   t5-cuda-build                Build the CUDA test utilities on the SanDisk system
@@ -287,6 +288,25 @@ hdd_status() {
     done
     printf '\n[Self-test summary]\n%s' "$summary"
     return "$result"
+}
+
+# Each NVMe controller with the PCIe link of every port from the drive up to the CPU, and its health.
+nvme_summary() {
+    local controller device
+    set +x
+    for controller in /sys/class/nvme/nvme*; do
+        [[ -e "$controller/model" ]] || continue
+        printf '\n[%s] %s, firmware %s, NUMA node %s\n' "${controller##*/}" \
+            "$(xargs < "$controller/model")" "$(xargs < "$controller/firmware_rev")" "$(<"$controller/device/numa_node")"
+        device=$(readlink -f -- "$controller/device")
+        while [[ -r "$device/current_link_width" ]]; do
+            printf '  %s  %s x%s\n' "${device##*/}" "$(<"$device/current_link_speed")" "$(<"$device/current_link_width")"
+            device=${device%/*}
+        done
+        sudo smartctl -a "/dev/${controller##*/}" |
+            grep -E '^(Critical Warning|Temperature|Available Spare|Percentage Used|Power On Hours|Media and Data)' |
+            sed 's/^/  /' || true
+    done
 }
 
 # One field of the two namespaces that t3-namespaces named $2 and $3, socket 0 first: a jq path.
@@ -614,10 +634,23 @@ EOF
             sudo bash host/inventory.sh
             sudo ras-mc-ctl --errors
             ;;
+        t4-nvme)
+            sudo apt-get install pciutils nvme-cli smartmontools
+            sudo lspci -tv
+            for disk in /sys/class/nvme/nvme*; do
+                disk=/dev/${disk##*/}
+                sudo nvme id-ctrl -H "$disk"
+                sudo nvme list-subsys "$disk" || true
+                sudo nvme id-ns -H -n 1 "$disk" | grep '^LBA Format' || true
+            done
+            sudo nvme list
+            nvme_summary
+            ;;
         t4-nvme-read)
-            [[ $# == 3 ]] || fail 'Supply both P4618 namespaces and the D4800X by-id.'
-            check_disk_ids nvme- "$@"
-            for disk in "$@"; do
+            # The system runs from USB, so the P4618 halves and the D4800X are the only NVMe disks.
+            mapfile -t found < <(lsblk -dnpro NAME,TYPE | awk '$1 ~ "/nvme" && $2 == "disk" { print $1 }')
+            [[ ${#found[@]} == 3 ]] || fail "Found ${#found[@]} NVMe disks, expected both P4618 halves and the D4800X: ${found[*]}"
+            for disk in "${found[@]}"; do
                 smart_snapshot "$disk" || result=1
                 sudo fio --readonly --name=nvme-read --filename="$disk" --rw=read --bs=1M \
                     --ioengine=libaio --direct=1 --iodepth=16 --time_based --runtime=300 --group_reporting || result=1
@@ -803,7 +836,7 @@ case "$step" in
     --help|-h) usage; exit 0 ;;
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
-    t4-inventory|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
+    t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac

@@ -74,19 +74,44 @@ esac
                        .replace("/etc/systemd/system/", f"{root}/etc/systemd/system/")
                        .replace("/usr/local/libexec/", f"{root}/libexec/")
                        .replace("/dev/tty", f"{root}/tty").replace("/usr/bin/fio", f"{fake_bin}/fio"))
-    disks = [diskdir / f"nvme-{name}" for name in ("P4618-a", "P4618-b", "D4800X")]
-    for disk in disks:
-        disk.touch()
-    stub(fake_bin / "lsblk", '[[ "$*" == "-dnro TYPE -- "* ]]; echo disk')
+    # The boot drive on USB stays out of the NVMe test.
+    disks = ["/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme2n1"]
+    listed = "\\n".join(f"{disk} disk" for disk in ("/dev/sda", *disks))
+    stub(fake_bin / "lsblk", f'[[ "$*" == "-dnpro NAME,TYPE" ]]; printf "{listed}\\n"')
     stub(fake_bin / "smartctl", '[[ "$1" == -x ]]; exit 4')
     stub(fake_bin / "fio", '[[ "$1" == --readonly ]]; printf "%s\\n" "$*" >> "$Z8_FIXTURE/fio.log"')
-    result = run("t4-nvme-read", *map(str, disks), target=fixture)
+    result = run("t4-nvme-read", target=fixture)
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.count("(bitmask)") >= 6
     calls = (root / "fio.log").read_text().splitlines()
-    assert len(calls) == 3 and all(str(disk) in call for disk, call in zip(disks, calls))
-    result = run("t4-nvme-read", str(disks[0]), str(disks[0]), str(disks[2]), target=fixture)
-    assert result.returncode == 2 and "Duplicate disk" in result.stdout
+    assert len(calls) == 3 and all(disk in call for disk, call in zip(disks, calls))
+    stub(fake_bin / "lsblk", 'printf "/dev/nvme0n1 disk\\n/dev/nvme1n1 disk\\n"')
+    result = run("t4-nvme-read", target=fixture)
+    assert result.returncode == 2 and "Found 2 NVMe disks" in result.stdout, result.stdout
+
+    # One P4618 half behind the switch on its card: the summary walks from the drive up to the root port.
+    ports = root / "pci/pci0000:16/0000:16:00.0/0000:17:00.0/0000:18:01.0/0000:19:00.0"
+    ports.mkdir(parents=True)
+    for port, width in zip((ports, *ports.parents), (4, 4, 8, 8)):
+        (port / "current_link_speed").write_text("8.0 GT/s PCIe\n")
+        (port / "current_link_width").write_text(f"{width}\n")
+    (ports / "numa_node").write_text("0\n")
+    controller = root / "nvme/nvme0"
+    controller.mkdir(parents=True)
+    (controller / "device").symlink_to(ports)
+    (controller / "model").write_text("P4618 half        \n")
+    (controller / "firmware_rev").write_text("FW1     \n")
+    nvme_fixture = fixture_host / "nvme-step.sh"
+    nvme_fixture.write_text(fixture.read_text().replace("/sys/class/nvme/", f"{root}/nvme/"))
+    for tool in ("apt-get", "lspci", "nvme"):
+        stub(fake_bin / tool, ":")
+    stub(fake_bin / "smartctl", 'printf "Serial Number: private\\nPercentage Used:    3%%\\n"; exit 4')
+    result = run("t4-nvme", target=nvme_fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = result.stdout.split("[nvme0] ")[1].splitlines()
+    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4",
+                           "  0000:18:01.0  8.0 GT/s PCIe x4", "  0000:17:00.0  8.0 GT/s PCIe x8",
+                           "  0000:16:00.0  8.0 GT/s PCIe x8", "  Percentage Used:    3%"], summary
 
     # The drive steps find the seven host-managed drives themselves and leave every other SATA device alone.
     drives = [diskdir / f"ata-HC620-{number}" for number in range(7)]
@@ -137,6 +162,8 @@ esac
     result = run("t4-hdd-start", target=fixture)
     assert result.returncode == 2 and "already running" in result.stdout, result.stdout
     assert (root / "smartctl.log").read_text().splitlines() == started
+    result = run("t4-hdd-status", *[str(drives[0])] * 7, target=fixture)
+    assert result.returncode == 2 and "Duplicate disk" in result.stdout, result.stdout
     result = run("t4-hdd-status", target=fixture)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.split("[Self-test summary]\n")[1]
