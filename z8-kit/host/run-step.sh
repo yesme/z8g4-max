@@ -300,7 +300,8 @@ nvme_summary() {
             "$(xargs < "$controller/model")" "$(xargs < "$controller/firmware_rev")" "$(<"$controller/device/numa_node")"
         device=$(readlink -f -- "$controller/device")
         while [[ -r "$device/current_link_width" ]]; do
-            printf '  %s  %s x%s\n' "${device##*/}" "$(<"$device/current_link_speed")" "$(<"$device/current_link_width")"
+            printf '  %s  %s x%s (max x%s)\n' "${device##*/}" "$(<"$device/current_link_speed")" \
+                "$(<"$device/current_link_width")" "$(<"$device/max_link_width")"
             device=${device%/*}
         done
         sudo smartctl -a "/dev/${controller##*/}" |
@@ -640,7 +641,7 @@ EOF
             for disk in /sys/class/nvme/nvme*; do
                 disk=/dev/${disk##*/}
                 sudo nvme id-ctrl -H "$disk"
-                sudo nvme list-subsys "$disk" || true
+                sudo nvme list-subsys "${disk}n1" || true
                 sudo nvme id-ns -H -n 1 "$disk" | grep '^LBA Format' || true
             done
             sudo nvme list

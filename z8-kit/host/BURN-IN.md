@@ -279,7 +279,7 @@ bash host/run-step.sh t3-verify
 
    它在两个慢节点上交错分配共 256 GiB，结束后打印 PMem 温度、剩余寿命和错误记录。开头填内存的几分钟没有输出，之后每 10 秒打一行倒计时。
 
-   **本机 2026-12-23 的读数。** 开跑约 10 分钟时，两个慢节点各占 131085 MB，DDR4 节点几乎没有。十二条 PMem 的介质温度是 44–54 °C，模块报告的降速线是 83 °C、关断线是 85 °C，风扇 30 够用。CPU0 71 °C、106 W，CPU1 60 °C、95 W。CPU0 更热是这个负载的表现，紧接着的 `t2-ddr4` 没有这个差别。
+   **本机 2026-12-23 的读数。** 开跑约 10 分钟时，两个慢节点各占 131085 MB，DDR4 节点几乎没有。十二条 PMem 的介质温度是 44–54 °C，模块报告的降速线是 83 °C、关断线是 85 °C，风扇 30 够用。CPU0 71 °C、106 W，CPU1 60 °C、95 W。CPU0 更热是这个负载的表现，紧接着的 `t2-ddr4` 没有这个差别。整轮 `exit 0`，测试期间没有新增介质错误记录。
 
 4. 做满三次[冷启动计时](PMEM.md#t3-记录-kmem-冷启动时间)。四个 UUID 都已在 `~/z8-burnin/` 的两份 env 里，保留到 I4，然后进入 T4。
 
@@ -293,7 +293,9 @@ bash host/run-step.sh t3-verify
 bash host/run-step.sh t4-nvme
 ```
 
-结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率和宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x4`。
+结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度和该端口声明的最大宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x4`。
+
+**本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常，但盘和主板端口两侧都只协商到 `x2`，而盘声明的最大宽度是 x4，原因待查：先在下一次断电时重插盘和转接卡。Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按每块 200 多 MB/s 估，全速合计约 1.6 GB/s，所以重插后仍是 `x2` 也可以按现有设计继续。
 
 预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
