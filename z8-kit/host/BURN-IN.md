@@ -6,7 +6,7 @@ T1–T4 在主机独立运行时完成，槽 2/3 的直通卡未装、算力坞�
 
 ## T1. CPU、BIOS 与联网
 
-装两颗 8269CY、散热器、内存风道、12 条 DDR4 和槽 4 的 P1000。有网线就接板载 RJ-45。无线过渡时，断电装槽 7 的 AX210 和两根天线；用到蓝牙再接内部 USB。P4618、D4800X、HC620 和算力坞留到对应阶段。本机到货已装的 PMem、P4618 和 D4800X 都已拆下，见 [到货状态](BIOS.md#到货状态与首次-f10-实拍)。按 [BIOS 手册](BIOS.md) 设 F10，并按 [固件手册](FIRMWARE.md) 处理主板固件。
+装两颗 8269CY、散热器、内存风道、12 条 DDR4 和槽 4 的 P1000。有网线就接板载 RJ-45。无线过渡时，断电装槽 5 的 AX210 和两根天线；用到蓝牙再接内部 USB。P4618、D4800X、HC620 和算力坞留到对应阶段。本机到货已装的 PMem、P4618 和 D4800X 都已拆下，见 [到货状态](BIOS.md#到货状态与首次-f10-实拍)。按 [BIOS 手册](BIOS.md) 设 F10，并按 [固件手册](FIRMWARE.md) 处理主板固件。
 
 ### HP 自带诊断
 
@@ -34,7 +34,7 @@ T1–T4 在主机独立运行时完成，槽 2/3 的直通卡未装、算力坞�
 bash host/run-step.sh t1-network
 ```
 
-如果扫不到 SSID，先核两根天线、F10 槽 7 和 `rfkill list`。软阻断时运行 `sudo rfkill unblock wifi`。PCIe 已识别但接口缺失时，看 `sudo journalctl -k -b --no-pager -g 'iwlwifi|firmware'`。如果日志确实报缺固件，用另一台联网机器从 26.04 官方源下载 `linux-firmware-intel-wireless` 的 `.deb`，经 USB 拷入，`sudo dpkg -i ./linux-firmware-intel-wireless_*.deb` 后在本机控制台运行 `sudo modprobe -r iwlmvm iwlwifi`，再运行 `sudo modprobe iwlwifi`。安装好的临时系统也可重启。能够连上 AP 但没有默认路由或 DNS 时，先处理 DHCP/DNS。`apt update` 若报告仓库访问失败，先解决该错误再安装工具。
+如果扫不到 SSID，先核两根天线、F10 槽 5 和 `rfkill list`。软阻断时运行 `sudo rfkill unblock wifi`。PCIe 已识别但接口缺失时，看 `sudo journalctl -k -b --no-pager -g 'iwlwifi|firmware'`。如果日志确实报缺固件，用另一台联网机器从 26.04 官方源下载 `linux-firmware-intel-wireless` 的 `.deb`，经 USB 拷入，`sudo dpkg -i ./linux-firmware-intel-wireless_*.deb` 后在本机控制台运行 `sudo modprobe -r iwlmvm iwlwifi`，再运行 `sudo modprobe iwlwifi`。安装好的临时系统也可重启。能够连上 AP 但没有默认路由或 DNS 时，先处理 DHCP/DNS。`apt update` 若报告仓库访问失败，先解决该错误再安装工具。
 
 Live 联网验证通过后，把临时系统装到 **可清空的 SanDisk Ultra Fit CZ430 128 GB**。此时 P4618 等存储还未安装，FIT 也先不接。先只插三星 Portable SSD T3 250 GB，从其 Ventoy 菜单启动，等进入 Live 再插 SanDisk。CZ430 的标称容量约为 119 GiB，供临时桌面系统、CUDA 构建工具和日志使用。 [SanDisk 型号规格](https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1?sku=SDCZ430-128G-G46) · [Xubuntu 容量要求](https://xubuntu.org/download/#system-requirements)
 
@@ -152,7 +152,7 @@ bash host/run-step.sh t1-avx
 
 ## T2. 只测 DDR4
 
-1. 沿用 T1 的硬件。DDR4 仍用 CPU0、CPU1 各自 DIMM 1/3/5/8/10/12。F10 确认 192 GiB、每路六条，NUMA 开、Fast Boot 和 SNC 关。P1000 留在槽 4，无线过渡时 AX210 留在槽 7。
+1. 沿用 T1 的硬件。DDR4 仍用 CPU0、CPU1 各自 DIMM 1/3/5/8/10/12。F10 确认 192 GiB、每路六条，NUMA 开、Fast Boot 和 SNC 关。P1000 留在槽 4，无线过渡时 AX210 留在槽 5。
 2. 先把 Memtest86+ 放到 Ventoy 盘上，做法见本节末尾；本机的 Ventoy 盘原先没有这份镜像。F9 选 Ventoy UEFI，在菜单选 `memtest86+x64.iso`，问启动方式时选 `Boot in normal mode`。选完整地址范围和默认测试集，Rowhammer 保持关闭。进 Memtest86+ 之前先按本节末尾的说明在 F10 关掉 Turbo。先做 1 pass 快筛，再持续至至少 **4 个完整 pass**。I1 装好正式 FIT 后，日后复测可从 [FIT 的 GRUB 菜单](FIT-RECOVERY.md#i1-备好本机救援入口)选 Memtest86+。可用时开 ECC 轮询并拍下结果，另查 BIOS 事件和 Linux EDAC。要求 0 错。
 3. 回 SanDisk 上的临时 Xubuntu，按下面顺序核容量、开温度采样、跑 Linux 压测。日志都留在 `~/z8-burnin`。
 
@@ -287,17 +287,17 @@ bash host/run-step.sh t3-verify
 
 ### P4618 链路与双控制器
 
-关机断电，槽 1 装 P4618，槽 5 装 D4800X，槽 6 留空，从 SanDisk 启动。两块盘到货时就在这两个槽里，F10 都认到过，所以一次装好。认不全时再拔掉 D4800X 单独查 P4618。
+关机断电，槽 1 装 P4618，槽 7 装 D4800X，槽 6 留空，从 SanDisk 启动。D4800X 的转接卡要压平，**重点看金手指远离挡板的那一端**，固定挡板后再看一眼。认不全时先重插。
 
 ```bash
 bash host/run-step.sh t4-nvme
 ```
 
-结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度和该端口声明的最大宽度，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x2 (max x4)`。
+结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度、该端口声明的最大宽度和开机以来的 PCIe 错误数，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，是 `8.0 GT/s PCIe x4 (max x4)`。
 
 **本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常。
 
-**D4800X 有两条通道没连上，目前是 Gen3 x2。** 盘声明的最大宽度是 x4，盘和主板端口两侧都只协商到 `x2`，读测的 1797 MB/s 也与 x2 相符。不关机对它做一次总线复位、让链路重新协商，仍是 `x2`。这块盘出厂是 2x2 双口，卖家把它改成了单口 x4。按卖家的说法，没改过的盘当前宽度和最大宽度都是 x2，改好的都是 x4，当前 x2、最大 x4 表示通道有问题；本机是最后一种。下次关机时重插盘和转接卡，再执行 `t4-nvme`。仍是 `x2` 就找卖家换转接卡或盘，不挡后面的步骤：Gen3 x2 单向理论上限约 1.97 GB/s，七块机械盘按 WD 标称的 233 MB/s 算，合计约 1.63 GB/s，x2 对现有设计够用。 [Intel D4800X 简报](https://www.intel.com/content/dam/www/public/us/en/documents/product-briefs/optane-ssd-dc-d4800x-product-brief.pdf)
+**D4800X 起初只有 Gen3 x2，是接触不良。** 在槽 5 时，盘声明的最大宽度是 x4，实际只协商到 `x2`，读测 1797 MB/s；总线复位、重新协商后仍是 `x2`。挪到槽 7 后先是完全认不到，槽 7 端口也没有感应到卡；在同一个槽重插一次，就成了 `x4 (max x4)`。所以宽度不对或认不到盘时，先断电重插盘和转接卡。x4 卡的后两条通道和在位触点都在金手指远离挡板的那一端，插的时候重点看那里。卖家给的判断标准是：没改成单口的盘，当前和最大宽度都是 x2；改好的都是 x4；当前 x2、最大 x4 是通道没接通。
 
 预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
@@ -311,11 +311,11 @@ bash host/run-step.sh t4-nvme
 bash host/run-step.sh t4-nvme-read
 ```
 
-临时系统在 USB 盘上，机器里的 NVMe 盘只有 P4618 的两半和 D4800X。脚本自己找这三块，数目不对就停下；逐个采集 SMART、只读五分钟、再采 SMART，不写盘。SMART 的非零位掩码会留在日志，三个端点仍都会尝试读测，整步最终报非零。
+临时系统在 USB 盘上，机器里的 NVMe 盘只有 P4618 的两半和 D4800X。脚本自己找这三块，数目不对就停下；逐个采集 SMART、只读五分钟、再采 SMART，不写盘。末尾重新列一遍链路、错误数和健康读数，再列三块盘的读取速度。SMART 的非零位掩码会留在日志，三个端点仍都会尝试读测，整步最终报非零。
 
-**本机 2026-12-24 通过，`exit 0`。** 每块盘顺序读五分钟，风扇最低转速 30：D4800X 1797 MB/s，21 → 27 °C；P4618 两半都是 3353 MB/s，分别为 28 → 37 °C 和 34 → 40 °C。
+**本机 2026-12-24 通过，`exit 0`。** 每块盘顺序读五分钟，风扇最低转速 30：D4800X 当时还在槽 5、只有 x2，1797 MB/s，21 → 27 °C；P4618 两半都是 3353 MB/s，分别为 28 → 37 °C 和 34 → 40 °C。
 
-记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x2 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
+记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x4 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
 
 ### 七块 HC620 并行慢扫
 

@@ -1,10 +1,10 @@
 # Z8 G4 槽位与 F10 配置
 
-首轮装双 8269CY、散热和内存风道、12 条 DDR4、槽 4 的 P1000，网络优先接板载 RJ-45。没有网线时安装槽 7 的 AX210 并接两根天线。接显示器后按 Esc → F10。T1/T2 从独立介质启动，P4618 到 T4 才装。本机到货时多数部件已装好，先看下一节。拍下 `Main → System Information` 的板号和初始设置。按 [固件更新](FIRMWARE.md) 核 BIOS 与 ME，再按本页配置。AX210 过渡期间槽 7 保持 `Enable`。需要蓝牙时接内部 USB 线。
+首轮装双 8269CY、散热和内存风道、12 条 DDR4、槽 4 的 P1000，网络优先接板载 RJ-45。没有网线时安装槽 5 的 AX210 并接两根天线。接显示器后按 Esc → F10。T1/T2 从独立介质启动，P4618 到 T4 才装。本机到货时多数部件已装好，先看下一节。拍下 `Main → System Information` 的板号和初始设置。按 [固件更新](FIRMWARE.md) 核 BIOS 与 ME，再按本页配置。AX210 过渡期间槽 5 保持 `Enable`。需要蓝牙时接内部 USB 线。
 
 ## 到货状态与首次 F10 实拍
 
-2026-11 首次开机进 F10 拍到的状态。这台机到货时已装好双 CPU、DDR4、12 条 PMem、槽 1 的 P4618、槽 5 的 D4800X 和槽 7 的 AX210。拍完首批 F10 照片并改好设置后，12 条 PMem、P4618 和 D4800X 都已拆下，回到按阶段加装的顺序：T1、T2 只有 DDR4、槽 4 的 P1000、槽 7 的 AX210 和槽 2/3 的两块 x8/x8 直通板，PMem 在 T3 插回，P4618 和 D4800X 在 T4 装回。照片里有盘序列号，仓库公开，照片和序列号留在本机记录。
+2026-11 首次开机进 F10 拍到的状态。这台机到货时已装好双 CPU、DDR4、12 条 PMem、槽 1 的 P4618、槽 5 的 D4800X 和槽 7 的 AX210。拍完首批 F10 照片并改好设置后，12 条 PMem、P4618 和 D4800X 都已拆下，回到按阶段加装的顺序：T1、T2 只有 DDR4、槽 4 的 P1000、槽 7 的 AX210 和槽 2/3 的两块 x8/x8 直通板，PMem 在 T3 插回，P4618 和 D4800X 在 T4 装回。2026-12-24 起 D4800X 改插槽 7，AX210 改插槽 5。照片里有盘序列号，仓库公开，照片和序列号留在本机记录。
 
 **四项与首装值不同，T1 先改。**
 
@@ -54,9 +54,11 @@ PMem 的料号、原配置和插回时的注意事项见 [PMem 的到货状态](
 | 2 | x16→x8/x8 直通板 | Gen3 x16，Bifurcation 选 x8/x8，两张 V100，各 x8 |
 | 3 | x16→x8/x8 直通板 | Gen3 x16，由第二颗 CPU 提供，Bifurcation 选 x8/x8，两张 V100，各 x8 |
 | 4 | Quadro P1000 | 主显示设备，显示器/虚拟头接在这里 |
-| 5 | D4800X 1.5 TB U.2 + PCIe 转接卡与风扇 | 双口盘，槽 5 直连 CPU0。到货时说已硬改为单口 x4，[实测为 Gen3 x2](BURN-IN.md#p4618-链路与双控制器)，按 x2 使用 |
-| 6 | 空，槽 5 转接卡和风扇占用相邻空间 | 保持空槽 |
-| 7 | AX210 转接卡（无线过渡） | x4 槽，Wi-Fi 实际 x1；蓝牙需 USB 线/接头。有线验收后关机拔卡，槽位空出 |
+| 5 | AX210 转接卡（无线过渡） | x4 槽，Wi-Fi 实际 x1；蓝牙需 USB 线/接头。有线验收后关机拔卡，槽位空出 |
+| 6 | 空 | 保持空槽 |
+| 7 | D4800X 1.5 TB U.2 + PCIe 转接卡与风扇 | 双口盘，卖家已改为单口。槽 7 直连 CPU0，应为 Gen3 x4，也是 HP 给 Optane 盘推荐的首选槽。插好后[逐级核宽度](BURN-IN.md#p4618-链路与双控制器) |
+
+**P1000 留在槽 4。** 2026-12-24 试过插到槽 6：启用这个槽后，开机报三长三短。HP 服务手册第 83 页的解释是等待图形初始化超时。插回槽 4 后正常，原因没有再查。 [HP 服务手册](https://kaas.hpcloud.hp.com/pdf-public/pdf_6792418_en-US-1.pdf) · [HP 白皮书第 6–7 页，槽位归属和推荐顺序](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=6)
 
 主机验收阶段算力坞断电，四根 PCIe 线断开。主机通过后再逐卡接上、复核槽 2/3 各枚举两个 endpoint。记录 GPU UUID、BDF、`/sys/bus/pci/devices/<BDF>/numa_node` 和 `nvidia-smi topo -m`。用 CUDA H→D 传输时读当前宽度/速率。若此 BIOS 版本只显示 Auto 或其他分叉组合，记录选单原文和直通卡走线，按每槽两张都为 x8 验证。 [HP QuickSpecs](https://h30434.www3.hp.com/psg/attachments/psg/Business-PC-Workstation-POS/44704/1/Z8%20G4%20Quickspecs%20v67.pdf) · [Z8 G4 F10 实例，含 Slot Settings](https://medwrks.com/servicedocs/ge-ct/optima/5366638-8ENDiscoveryandOptimaRTServiceMethods/t_Z8G4-Host-PC-BIOS-Setup-and-CMOS-Battery-Replacement_BJ_210315_Y02.html)
 
@@ -69,7 +71,7 @@ PMem 的料号、原配置和插回时的注意事项见 [PMem 的到货状态](
 | Advanced → System Options | SATA Controller Enable，SATA Controller RAID Mode Disable（AHCI），sSATA Controller Disable，PCIE MMIO Assignment Mode Auto，PCIe Training Reset Disable，`1TB Memory Cap = Auto`（验机和正式运行固定值），PCIe ACS 保持当前默认 |
 | Advanced → Port Options | SATA 0–7 全 Enable，前后 USB 打开，AX210 需要蓝牙时打开对应内部 USB；拔卡后可拔该内部 USB 线。本机另列 sSATA0、sSATA1 两个口，均未使用，随 sSATA Controller 一起停用。Thunderbolt 两项保持默认，整机不装 Thunderbolt 卡 |
 | Advanced → Graphics Configuration | Primary Graphics Device 选择 Slot 4 P1000 |
-| Advanced → Slot Settings | Slot 1 `Bifurcation = Auto`，Slot 2/3 `Bifurcation = x8x8`（本机选单原文）。`Limit PCIe Speed = Auto`，问题定位时仅对受影响槽试 Gen3 或 Gen2 作信号对照。各槽的 `Intel VROC NVMe Raid = Disable`，NVMe 阵列由 Linux mdadm 管理。各槽 `Resizable BARs` 保持 Disable：P1000、V100 和两块 NVMe 都不用可调整 BAR，V100 的 16 GiB 显存 BAR 是固定大小，由 `PCIE MMIO Assignment Mode` 决定能否放到 4G 以上；T5 的内核日志若报 BAR 分配失败再回来看这两项。各槽 `Option ROM Download` 保持 Enable：槽 4 的 P1000 靠卡上的固件在开机阶段出画面，关掉后 POST 和 F10 会黑屏；其余槽关掉没有收益。T5 接坞后若 POST 明显变慢或卡住，只把槽 2/3 改成 Disable 作对照，Linux 驱动不依赖固件执行这段 ROM。Slot 6 与两个 Personality Slot 保持 Disable |
+| Advanced → Slot Settings | Slot 1 `Bifurcation = Auto`，Slot 2/3 `Bifurcation = x8x8`（本机选单原文）。`Limit PCIe Speed = Auto`，问题定位时仅对受影响槽试 Gen3 或 Gen2 作信号对照。各槽的 `Intel VROC NVMe Raid = Disable`，NVMe 阵列由 Linux mdadm 管理。各槽 `Resizable BARs` 保持 Disable：P1000、V100 和两块 NVMe 都不用可调整 BAR，V100 的 16 GiB 显存 BAR 是固定大小，由 `PCIE MMIO Assignment Mode` 决定能否放到 4G 以上；T5 的内核日志若报 BAR 分配失败再回来看这两项。各槽 `Option ROM Download` 保持 Enable：槽 4 的 P1000 靠卡上的固件在开机阶段出画面，关掉后 POST 和 F10 会黑屏；其余槽关掉没有收益。T5 接坞后若 POST 明显变慢或卡住，只把槽 2/3 改成 Disable 作对照，Linux 驱动不依赖固件执行这段 ROM。Slot 6 空着，本机现为 Enable；两个 Personality Slot 保持 Disable |
 | Advanced → Performance Options | 验机和正式部署固定 `Non-Uniform Memory Access = Enabled`、`Sub-NUMA Clustering = Disabled`。HT Enabled，所有 cores Enabled，Turbo Enabled；只在跑 Memtest86+ 期间临时关掉 Turbo，见[拷机手册](BURN-IN.md#t2-只测-ddr4)。DDR4 走 JEDEC 自动，记录混插后的实际速率。本机 NUMA 项已勾选并灰显。Isoc Mode Disable、Workload Configuration Balanced 保持到货值。`Performance Control` 是 `High Performance Mode`，2026-12-11 现场确认，此前这里误记为 Performance Mode。HP 服务手册列了 Quiet、Performance、High Performance 三档，各有一套散热和性能算法；这一条来自搜索摘要，原文未能打开。最高这一档也没有让风扇跟上 CPU 温度 |
 | Advanced → Power Management Options | `PCI Express Power Management = Disable`，`SATA Power Management = Disable`。T1 一次设好，验机和正式运行沿用。Intel Speed Select Disabled、Hardware P-States Enable、`OS Controls EPB`、Idle Power Savings Extended 保持到货值 |
 | Advanced → Built-In Device Options | Embedded LAN Controller (AMT) 与 Intel X722 Embedded LAN Port 保持勾选。`Increase Idle Fan Speed (%)` 设为 30，配合 165 W 的 CPU 功耗上限：固件的风扇调速不跟 CPU 温度，这一项决定实际的散热能力，100 的噪音无法长期接受，20 压不住。跑 Memtest86+ 时临时调到 100。见[拷机手册](BURN-IN.md#cpu-拷机)。`Increase PCIe Idle Fan Speed(%)` 到货为 0，T4 的 NVMe 温度偏高时调高再测 |

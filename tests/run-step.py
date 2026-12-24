@@ -79,12 +79,15 @@ esac
     listed = "\\n".join(f"{disk} disk" for disk in ("/dev/sda", *disks))
     stub(fake_bin / "lsblk", f'[[ "$*" == "-dnpro NAME,TYPE" ]]; printf "{listed}\\n"')
     stub(fake_bin / "smartctl", '[[ "$1" == -x ]]; exit 4')
-    stub(fake_bin / "fio", '[[ "$1" == --readonly ]]; printf "%s\\n" "$*" >> "$Z8_FIXTURE/fio.log"')
+    stub(fake_bin / "fio", '[[ "$1" == --readonly ]]; printf "%s\\n" "$*" >> "$Z8_FIXTURE/fio.log";'
+         'echo "   READ: bw=1714MiB/s (1797MB/s), 1714MiB/s-1714MiB/s (1797MB/s-1797MB/s), io=502GiB"')
     result = run("t4-nvme-read", target=fixture)
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.count("(bitmask)") >= 6
     calls = (root / "fio.log").read_text().splitlines()
     assert len(calls) == 3 and all(disk in call for disk, call in zip(disks, calls))
+    assert (result.stdout + result.stderr).count("READ: bw=1714MiB/s") == 3
+    assert "[Read speed]\n" + "".join(f"  {disk}  1797MB/s\n" for disk in disks) in result.stdout, result.stdout
     stub(fake_bin / "lsblk", 'printf "/dev/nvme0n1 disk\\n/dev/nvme1n1 disk\\n"')
     result = run("t4-nvme-read", target=fixture)
     assert result.returncode == 2 and "Found 2 NVMe disks" in result.stdout, result.stdout
@@ -97,6 +100,8 @@ esac
         (port / "current_link_width").write_text(f"{width}\n")
         (port / "max_link_width").write_text("8\n")
     (ports / "numa_node").write_text("0\n")
+    for kind, name, count in (("correctable", "COR", 3), ("nonfatal", "NONFATAL", 0), ("fatal", "FATAL", 1)):
+        (ports / f"aer_dev_{kind}").write_text(f"RxErr {count}\nTOTAL_ERR_{name} {count}\n")
     controller = root / "nvme/nvme0"
     controller.mkdir(parents=True)
     (controller / "device").symlink_to(ports)
@@ -110,7 +115,7 @@ esac
     result = run("t4-nvme", target=nvme_fixture)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.split("[nvme0] ")[1].splitlines()
-    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4 (max x8)",
+    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4 (max x8), 4 errors",
                            "  0000:18:01.0  8.0 GT/s PCIe x4 (max x8)", "  0000:17:00.0  8.0 GT/s PCIe x8 (max x8)",
                            "  0000:16:00.0  8.0 GT/s PCIe x8 (max x8)", "  Percentage Used:    3%"], summary
 
