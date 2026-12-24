@@ -306,8 +306,13 @@ nvme_summary() {
             "$(xargs < "$controller/model")" "$(xargs < "$controller/firmware_rev")" "$(<"$controller/device/numa_node")"
         device=$(readlink -f -- "$controller/device")
         while [[ -r "$device/current_link_width" ]]; do
-            printf '  %s  %s x%s (max x%s)\n' "${device##*/}" "$(<"$device/current_link_speed")" \
+            printf '  %s  %s x%s (max x%s)' "${device##*/}" "$(<"$device/current_link_speed")" \
                 "$(<"$device/current_link_width")" "$(<"$device/max_link_width")"
+            # The kernel counts link errors since boot. A poor contact shows up here first.
+            if [[ -r "$device/aer_dev_correctable" ]]; then
+                awk '/^TOTAL_/ { total += $2 } END { printf ", %d errors", total }' "$device"/aer_dev_{correctable,nonfatal,fatal}
+            fi
+            printf '\n'
             device=${device%/*}
         done
         sudo smartctl -a "/dev/${controller##*/}" |
@@ -343,7 +348,7 @@ check_disk_ids() {
 }
 
 run_step() {
-    local disk id node nodes="${1:-}" size duration count mode pid runner result=0 missing=0
+    local disk id node nodes="${1:-}" size duration count mode pid runner result=0 missing=0 speed speeds=''
     local cpu_count node_mib
     local -a selected_nodes found packages
     local version package
@@ -659,10 +664,14 @@ EOF
             [[ ${#found[@]} == 3 ]] || fail "Found ${#found[@]} NVMe disks, expected both P4618 halves and the D4800X: ${found[*]}"
             for disk in "${found[@]}"; do
                 smart_snapshot "$disk" || result=1
-                sudo fio --readonly --name=nvme-read --filename="$disk" --rw=read --bs=1M \
-                    --ioengine=libaio --direct=1 --iodepth=16 --time_based --runtime=300 --group_reporting || result=1
+                speed=$(sudo fio --readonly --name=nvme-read --filename="$disk" --rw=read --bs=1M \
+                    --ioengine=libaio --direct=1 --iodepth=16 --time_based --runtime=300 --group_reporting |
+                    tee /dev/stderr | sed -n 's/^ *READ: bw=[^(]*(\([^)]*\)).*/\1/p') || result=1
+                speeds+="  $disk  $speed"$'\n'
                 smart_snapshot "$disk" || result=1
             done
+            nvme_summary
+            printf '\n[Read speed]\n%s' "$speeds"
             return "$result"
             ;;
         t4-hdd-status|t4-hdd-start)
