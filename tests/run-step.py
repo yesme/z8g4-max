@@ -81,6 +81,20 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
     result = run("t5-gpu-burn")
     assert result.returncode == 1 and "did not report every V100 as OK" in result.stdout, result.stdout
     (root / "burn-1").unlink()
+    # Its workers outlive a control process that dies, and one that hangs never ends them. Neither may
+    # leave a GPU busy. The stand-ins carry the program's path as their name, as the real processes do.
+    normal_burn = (checks / "gpu_burn").read_text()
+    limited = script.with_name(f".{script.name}.{os.getpid()}")
+    try:
+        limited.write_text(script.read_text().replace("duration + 120", "4"))
+        for ending, reason in (("sleep 2; kill -9 $$", "its control process died"), ("while :; do sleep 0.2; done", "it was still running after 4 s")):
+            stub(checks / "gpu_burn", f"exec -a \"$0\" bash -c '(while :; do sleep 0.2; done) & {ending}' worker")
+            result = run("t5-gpu-burn", target=limited)
+            assert result.returncode == 137 and f"Killed GPU Burn: {reason}." in result.stdout, result.stdout
+            assert subprocess.run(["pgrep", "-f", f"^{checks}/gpu_burn "], capture_output=True).stdout == b""
+    finally:
+        limited.unlink()
+    (checks / "gpu_burn").write_text(normal_burn)
     (root / "gpus").write_text("Quadro P1000, GPU-0000\n")
     result = run("t5-gpu-burn")
     assert result.returncode == 2 and "Got 0 V100s" in result.stdout and "\nBurn:" not in result.stdout, result.stdout

@@ -237,6 +237,24 @@ pcie_path() {
     done
 }
 
+# GPU Burn's control process ends the load, but its workers keep the GPUs busy when that process dies, or
+# hangs because the terminal takes no more output. This ends them in both cases, after $1 seconds at the
+# latest, and also when the step's shell $2 is gone. It prints the reason if it had to step in.
+burn_guard() {
+    local limit=$1 shell=$2 program=$3 began=$SECONDS control='' reason='the step ended'
+    set +x
+    trap '' INT HUP
+    while kill -0 "$shell"; do
+        if (( SECONDS - began >= limit )); then reason="it was still running after $limit s"; break; fi
+        [[ -n "$control" ]] || control=$(pgrep -o -f "^$program ") || true
+        if [[ -n "$control" ]] && ! kill -0 "$control"; then reason='its control process died'; break; fi
+        sleep 1
+    done
+    pgrep -f "^$program " > /dev/null || return 0
+    printf 'Killed GPU Burn: %s.\n' "$reason"
+    pkill -KILL -f "^$program " || true
+}
+
 gpu_sample() {
     nvidia-smi --format=csv,noheader,nounits \
         --query-gpu=name,pci.bus_id,temperature.gpu,temperature.memory,power.draw,pcie.link.gen.current,pcie.link.width.current,ecc.errors.uncorrected.volatile.total
@@ -383,7 +401,7 @@ check_disk_ids() {
 }
 
 run_step() {
-    local disk id node nodes="${1:-}" size duration count mode pid runner samples result=0 missing=0 speed speeds=''
+    local disk id node nodes="${1:-}" size duration count mode pid runner guard samples result=0 missing=0 speed speeds=''
     local cpu_count node_mib
     local -a selected_nodes found packages
     local version package
@@ -758,19 +776,25 @@ EOF
             # Ctrl+C ends this shell; the sampler notices and stops by itself.
             { set +x; while kill -0 "$pid"; do gpu_sample || true; sleep 5; done; } > "$samples" 2>/dev/null &
             runner=$!
-            ./gpu_burn -m 80% -tc "$duration" | tee "$samples.burn" || result=$?
-            kill "$runner" 2>/dev/null || true
-            wait "$runner" 2>/dev/null || true
+            burn_guard "$((duration + 120))" "$pid" "$PWD/gpu_burn" > "$samples.stop" 2>/dev/null &
+            guard=$!
+            "$PWD/gpu_burn" -m 80% -tc "$duration" | tee "$samples.burn" || result=$?
+            kill "$runner" "$guard" 2>/dev/null || true
+            wait "$runner" "$guard" 2>/dev/null || true
             gpu_sample >> "$samples" || true
             gpu_snapshot
             kernel_events
             gpu_peaks "$samples"
+            if [[ -s "$samples.stop" ]]; then
+                printf '\n%s\n' "$(<"$samples.stop")"
+                (( result )) || result=1
+            fi
             # GPU Burn exits 0 even when it finds a faulty GPU. Only its closing list tells.
             if [[ $(grep -cE '^[[:space:]]GPU [0-9]+: OK$' "$samples.burn") != "$count" ]]; then
                 printf '\nGPU Burn did not report every V100 as OK.\n'
                 (( result )) || result=1
             fi
-            rm -f -- "$samples" "$samples.burn"
+            rm -f -- "$samples" "$samples.burn" "$samples.stop"
             return "$result"
             ;;
         t5-pinned)
