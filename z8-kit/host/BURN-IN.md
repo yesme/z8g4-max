@@ -293,11 +293,11 @@ bash host/run-step.sh t3-verify
 bash host/run-step.sh t4-nvme
 ```
 
-结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度、该端口声明的最大宽度和开机以来的 PCIe 错误数，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，盘是 `8.0 GT/s PCIe x4 (max x4)`，槽 4 的端口是 `x4 (max x16)`。错误数都应是 0。
+结尾是每个 NVMe 控制器一段：型号、固件、所属 NUMA 节点，从盘到 CPU 逐级端口的 PCIe 速率、当前宽度、该端口声明的最大宽度和硬件自己记下的链路错误标志，以及健康读数。P4618 应有两段，各自先是两级 `8.0 GT/s PCIe x4`，再往上是 `x8`；D4800X 一段，盘是 `8.0 GT/s PCIe x4 (max x4)`，槽 4 的端口是 `x4 (max x16)`。标志都应是 `no error flags`；开机协商链路时也可能留下 `RxErr`，有标志时跑完读测再比一次。
 
 **本机 2026-12-24 的结果。** P4618 两半都符合预期，Media Errors 为 0，Percentage Used 为 1% 和 0%，约 23,000 小时。D4800X 健康读数正常。
 
-**D4800X 起初只有 Gen3 x2，按接触不良处理。** 在槽 5 时，盘声明的最大宽度是 x4，实际只协商到 `x2`，读测 1797 MB/s；总线复位、重新协商后仍是 `x2`。挪到槽 7 后先是完全认不到，端口也没有感应到卡；在同一个槽重插一次，就成了 `x4 (max x4)`，说明盘和转接卡都能跑 x4。x4 卡的后两条通道和在位触点都在金手指远离挡板的那一端，转接卡又重，那一端没插到底或被坠歪就会这样，这一点是推测。2026-12-26 改到槽 4，是 `x4`、0 错误，连续读五分钟后仍是。卖家给的判断标准是：没改成单口的盘，当前和最大宽度都是 x2；改好的都是 x4；当前 x2、最大 x4 是通道没接通。
+**D4800X 起初只有 Gen3 x2，按接触不良处理。** 在槽 5 时，盘声明的最大宽度是 x4，实际只协商到 `x2`，读测 1797 MB/s；总线复位、重新协商后仍是 `x2`。挪到槽 7 后先是完全认不到，端口也没有感应到卡；在同一个槽重插一次，就成了 `x4 (max x4)`，说明盘和转接卡都能跑 x4。x4 卡的后两条通道和在位触点都在金手指远离挡板的那一端，转接卡又重，那一端没插到底或被坠歪就会这样，这一点是推测。2026-12-26 改到槽 4，是 `x4`，连续读五分钟后仍是。卖家给的判断标准是：没改成单口的盘，当前和最大宽度都是 x2；改好的都是 x4；当前 x2、最大 x4 是通道没接通。
 
 预期一条 Gen3 x8 的主机上行、两条 Gen3 x4 的板内下行，以及两个各约 3.2 TB 的 Intel NVMe namespace，各自有控制器和序列号。上行低于 Gen3 x8 时，先回 F10 查两颗 CPU 已识别、Slot 1 保持 `Bifurcation = Auto`、`Limit PCIe Speed = Auto`，同时确认没有 Thunderbolt 3 卡。然后关机断电检查卡的金手指、插槽和挡板是否让卡完全插到位，重插后复测。上行已是 Gen3 x8 但只见一组 3.2 TB 时，从缺失的下行分支查对应 NVMe 枚举和内核 AER／NVMe 错误。两个端点与链路均通过再进入 SMART 检查。 [Intel P4618 产品简报](https://www.mouser.com/datasheet/2/612/dc-p4610-p4618-series-brief-1660967.pdf) · [HP 槽位白皮书，第 7 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=7)
 
@@ -315,7 +315,9 @@ bash host/run-step.sh t4-nvme-read
 
 **本机 2026-12-24 通过，`exit 0`。** 每块盘顺序读五分钟，风扇最低转速 30：D4800X 当时在槽 5、只有 x2，1797 MB/s，21 → 27 °C；P4618 两半都是 3353 MB/s，分别为 28 → 37 °C 和 34 → 40 °C。
 
-**2026-12-26 换槽后重测通过，`exit 0`。** 机箱立着，没有支架。D4800X 在槽 4、x4，2655 MB/s，高于 Intel 标称的 2400 MB/s。P4618 两半是 3350 和 3351 MB/s。所有端口的 PCIe 错误数都是 0。
+**2026-12-26 换槽后重测通过，`exit 0`。** 机箱立着，没有支架。D4800X 在槽 4、x4，2655 MB/s，高于 Intel 标称的 2400 MB/s。P4618 两半是 3350 和 3351 MB/s。
+
+**当时显示的 PCIe `0 errors` 不能当证据。** 本机固件不把 AER 交给 Linux，内核日志是 `_OSC: platform does not support [… AER …]`，这时内核不启用 AER 服务，它的错误计数没有来源。`t4-nvme` 已改为用 `lspci` 读设备里的错误标志，内核日志里没有 AER 也同样不能证明链路没有错误。换用新读法后还没有在本机跑过。 [Linux 7.0 `portdrv.c`](https://github.com/torvalds/linux/blob/v7.0/drivers/pci/pcie/portdrv.c#L238-L244)
 
 记录 D4800X 的 T4 整盘型号、序列号、字节数、LBAF、`cmic` 与唯一 NVMe 路径。用设备对应的 `lspci -Dvv -s 实测BDF` 对照负载前后的 Gen3 x4 和 AER，核 `/dev/disk/by-id/nvme-*`。这块盘的 GPT 在 I4 创建，届时再核同根 by-id 下的 `-part1` 到 `-part9`。
 
@@ -381,8 +383,10 @@ bash host/run-step.sh t4-inventory
 
 ## T5. 算力坞 V100 与 PCIe 拷机
 
-- T4 通过后，先在临时系统复核 T1 已装的 R580 和 P1000；T1 没装的按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 补装。关机断电接坞。逐卡、每槽两卡、四卡依次冷启动。脚本自己找出已接的 V100，保存压测前后的 ECC、温度、功耗、退休页和 PCIe 查询结果。提前在临时系统按 [CUDA 工具构建步骤](INSTALL.md#算力坞验收)准备 GPU Burn、P2P、NCCL 和 pinned DMA。每一轮都执行同一条 `bash host/run-step.sh t5-gpu-burn`，它压测当时接着的全部 V100：一张或两张各 15 分钟，四张 60 分钟。只压其中几张时，在后面加逗号分隔的 UUID。脚本记录前后的 ECC、温度、功耗和链路，结尾每张 V100 一行：所属 NUMA 节点、链路、GPU 和 HBM 的峰值温度、峰值功耗、不可纠正 ECC 错误数，链路应为 `Gen3 x8`。GPU Burn 自己发现坏卡时仍以 0 退出，脚本改看它结尾的清单，有一张不是 `OK` 就报失败。它运行中显示的 `temps` 混有 P1000 的读数，温度以 `nvidia-smi` 为准。机旁继续看泵、VRM/HBM 与接头热浸。GPU Burn 开跑就是满载，`-m` 只调显存占用，没有降载档；热负荷的分级靠逐卡、每槽两卡、四卡这个顺序。每一级开跑的头两分钟另开终端运行 `watch nvidia-smi`，温度一直上升不收敛就按 Ctrl+C，先查泵、水路里的气和冷头贴合。 [GPU Burn](https://github.com/wilicc/gpu-burn)
+- T4 通过后，先在临时系统复核 T1 已装的 R580 和 P1000；T1 没装的按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 补装。关机断电接坞。四卡可以一次接齐，先查连接再拷机；有卡认不出或报错时，再按单卡、每槽两卡逐级拆开查。脚本自己找出已接的 V100，保存压测前后的 ECC、温度、功耗、退休页和 PCIe 查询结果。提前在临时系统按 [CUDA 工具构建步骤](INSTALL.md#算力坞验收)准备 GPU Burn、P2P、NCCL 和 pinned DMA。每一轮都执行同一条 `bash host/run-step.sh t5-gpu-burn`，它压测当时接着的全部 V100：一张或两张各 15 分钟，四张 60 分钟。只压其中几张时，在后面加逗号分隔的 UUID。脚本记录前后的 ECC、温度、功耗和链路，结尾每张 V100 一行：所属 NUMA 节点、链路、GPU 和 HBM 的峰值温度、峰值功耗、不可纠正 ECC 错误数，链路应为 `Gen3 x8`；下面是这张卡到 CPU 各级端口的错误标志。GPU Burn 自己发现坏卡时仍以 0 退出，脚本改看它结尾的清单，有一张不是 `OK` 就报失败。它运行中显示的 `temps` 混有 P1000 的读数，温度以 `nvidia-smi` 为准。机旁继续看泵、VRM/HBM 与接头热浸。GPU Burn 开跑就是满载，`-m` 只调显存占用，没有降载档，所以先跑负载较轻的 [`i3-cuda`](INSTALL.md#算力坞验收)，再拷机。开跑的头两分钟另开终端运行 `watch nvidia-smi`，温度一直上升不收敛就按 Ctrl+C，先查泵、水路里的气和冷头贴合。 [GPU Burn](https://github.com/wilicc/gpu-burn)
 - 正常关机再换线。每次检查新增 Xid、AER、GPU ECC、PCIe 降宽，对照无坞基线核存储设备枚举。四卡通过后执行 [P2P/NCCL](INSTALL.md#算力坞验收)，再按 [pinned DMA 命令](PMEM.md#四卡-pinned-dma-验收) 验证双路 DDR4 交错下四卡能同时传输。然后做 1017 冒烟。
+
+**本机 2026-12-26 四卡一次接齐，连接检查通过。** R580 是 580.196.07。四张 V100-SXM2-16GB 都是 PCIe x8，槽 2、槽 3 各两张，两两之间都是 `NV2`。`i3-cuda` 为 `exit 0`；照片里拍到的是最后一对，16 MiB all-reduce 为 35.7 GB/s，错误数 0。待机 23–26 °C、38–40 W。
 
 ### T5 末的 1017 推理冒烟
 

@@ -75,7 +75,7 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
     result = run("t5-gpu-burn")
     assert result.returncode == 0 and "\nBurn: GPU-abcd,GPU-ef01 -m 80% -tc 900" in result.stdout, result.stdout
     peaks = result.stdout.split("ECC errors]\n")[1].splitlines()[0]
-    assert peaks == "  0000:3b:00.0  NUMA node unknown  Gen3 x8  GPU 61 C  HBM 58 C  291.50 W  0 uncorrected", peaks
+    assert peaks == "0000:3b:00.0  NUMA node unknown  Gen3 x8  GPU 61 C  HBM 58 C  291.50 W  0 uncorrected", peaks
     # GPU Burn itself exits 0 here.
     (root / "burn-1").write_text("FAULTY\n")
     result = run("t5-gpu-burn")
@@ -129,8 +129,6 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
         (port / "current_link_width").write_text(f"{width}\n")
         (port / "max_link_width").write_text("8\n")
     (ports / "numa_node").write_text("0\n")
-    for kind, name, count in (("correctable", "COR", 3), ("nonfatal", "NONFATAL", 0), ("fatal", "FATAL", 1)):
-        (ports / f"aer_dev_{kind}").write_text(f"RxErr {count}\nTOTAL_ERR_{name} {count}\n")
     controller = root / "nvme/nvme0"
     controller.mkdir(parents=True)
     (controller / "device").symlink_to(ports)
@@ -138,15 +136,22 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
     (controller / "firmware_rev").write_text("FW1     \n")
     nvme_fixture = fixture_host / "nvme-step.sh"
     nvme_fixture.write_text(fixture.read_text().replace("/sys/class/nvme/", f"{root}/nvme/"))
-    for tool in ("apt-get", "lspci", "nvme"):
+    for tool in ("apt-get", "nvme"):
         stub(fake_bin / tool, ":")
+    stub(fake_bin / "lspci", """
+case "$*" in
+    '-s 0000:19:00.0 -vv') printf '\\t\\tCESta:\\tRxErr+ BadTLP- BadDLLP+ Rollover- Timeout- AdvNonFatalErr+\\n' ;;
+    '-s 0000:18:01.0 -vv') printf '\\t\\tCESta:\\tRxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr+\\n' ;;
+esac
+""")
     stub(fake_bin / "smartctl", 'printf "Serial Number: private\\nPercentage Used:    3%%\\n"; exit 4')
     result = run("t4-nvme", target=nvme_fixture)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.split("[nvme0] ")[1].splitlines()
-    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4 (max x8), 4 errors",
-                           "  0000:18:01.0  8.0 GT/s PCIe x4 (max x8)", "  0000:17:00.0  8.0 GT/s PCIe x8 (max x8)",
-                           "  0000:16:00.0  8.0 GT/s PCIe x8 (max x8)", "  Percentage Used:    3%"], summary
+    assert summary[:6] == ["P4618 half, firmware FW1, NUMA node 0", "  0000:19:00.0  8.0 GT/s PCIe x4 (max x8), error flags: RxErr BadDLLP",
+                           "  0000:18:01.0  8.0 GT/s PCIe x4 (max x8), no error flags",
+                           "  0000:17:00.0  8.0 GT/s PCIe x8 (max x8), error flags unavailable",
+                           "  0000:16:00.0  8.0 GT/s PCIe x8 (max x8), error flags unavailable", "  Percentage Used:    3%"], summary
 
     # The drive steps find the seven host-managed drives themselves and leave every other SATA device alone.
     drives = [diskdir / f"ata-HC620-{number}" for number in range(7)]
