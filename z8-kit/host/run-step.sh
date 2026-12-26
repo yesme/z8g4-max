@@ -222,6 +222,21 @@ all_v100s() {
     nvidia-smi --query-gpu=name,uuid --format=csv,noheader | sed -n 's/^.*V100.*, //p' | paste -sd,
 }
 
+# The link of a device and of each port above it. This firmware keeps PCIe error reporting to itself, so
+# the kernel's error counters stay at zero; the status flags in the devices are set all the same.
+pcie_path() {
+    local device
+    device=$(readlink -f -- "$1")
+    while [[ -r "$device/current_link_width" ]]; do
+        printf '  %s  %s x%s (max x%s), %s\n' "${device##*/}" "$(<"$device/current_link_speed")" \
+            "$(<"$device/current_link_width")" "$(<"$device/max_link_width")" \
+            "$(sudo lspci -s "${device##*/}" -vv | awk '
+                $1 == "CESta:" { found = 1; for (i = 2; i <= 6; i++) if (sub(/\+$/, "", $i)) flags = flags " " $i }
+                END { print !found ? "error flags unavailable" : flags ? "error flags:" flags : "no error flags" }')"
+        device=${device%/*}
+    done
+}
+
 gpu_sample() {
     nvidia-smi --format=csv,noheader,nounits \
         --query-gpu=name,pci.bus_id,temperature.gpu,temperature.memory,power.draw,pcie.link.gen.current,pcie.link.width.current,ecc.errors.uncorrected.volatile.total
@@ -243,7 +258,8 @@ gpu_peaks() {
                   bus, gen[bus], width[bus], gpu[bus], memory[bus], power[bus], errors[bus] }' "$1" | sort |
         while read -r bus readings; do
             bus=${bus,,}
-            printf '  %s  NUMA node %s  %s\n' "${bus:4}" "$(cat "/sys/bus/pci/devices/${bus:4}/numa_node" 2>/dev/null || echo unknown)" "$readings"
+            printf '%s  NUMA node %s  %s\n' "${bus:4}" "$(cat "/sys/bus/pci/devices/${bus:4}/numa_node" 2>/dev/null || echo unknown)" "$readings"
+            pcie_path "/sys/bus/pci/devices/${bus:4}" < /dev/null
         done
 }
 
@@ -327,23 +343,13 @@ hdd_status() {
 
 # Each NVMe controller with the PCIe link of every port from the drive up to the CPU, and its health.
 nvme_summary() {
-    local controller device
+    local controller
     set +x
     for controller in /sys/class/nvme/nvme*; do
         [[ -e "$controller/model" ]] || continue
         printf '\n[%s] %s, firmware %s, NUMA node %s\n' "${controller##*/}" \
             "$(xargs < "$controller/model")" "$(xargs < "$controller/firmware_rev")" "$(<"$controller/device/numa_node")"
-        device=$(readlink -f -- "$controller/device")
-        while [[ -r "$device/current_link_width" ]]; do
-            printf '  %s  %s x%s (max x%s)' "${device##*/}" "$(<"$device/current_link_speed")" \
-                "$(<"$device/current_link_width")" "$(<"$device/max_link_width")"
-            # The kernel counts link errors since boot. A poor contact shows up here first.
-            if [[ -r "$device/aer_dev_correctable" ]]; then
-                awk '/^TOTAL_/ { total += $2 } END { printf ", %d errors", total }' "$device"/aer_dev_{correctable,nonfatal,fatal}
-            fi
-            printf '\n'
-            device=${device%/*}
-        done
+        pcie_path "$controller/device"
         sudo smartctl -a "/dev/${controller##*/}" |
             grep -E '^(Critical Warning|Temperature|Available Spare|Percentage Used|Power On Hours|Media and Data)' |
             sed 's/^/  /' || true
@@ -744,6 +750,9 @@ EOF
             esac
             select_v100s "$1" "$count"
             gpu_snapshot
+            # The queries after the load need sudo, and nobody is there to type a password.
+            sudo true
+            hold_sudo
             samples=$(mktemp)
             pid=$BASHPID
             # Ctrl+C ends this shell; the sampler notices and stops by itself.
