@@ -119,6 +119,30 @@ esac
                            "  0000:18:01.0  8.0 GT/s PCIe x4 (max x8)", "  0000:17:00.0  8.0 GT/s PCIe x8 (max x8)",
                            "  0000:16:00.0  8.0 GT/s PCIe x8 (max x8)", "  Percentage Used:    3%"], summary
 
+    # The speed test takes the D4800X by its model, whatever number the kernel gave it, and only reads.
+    optane = root / "nvme/nvme1"
+    optane.mkdir()
+    (optane / "device").symlink_to(ports)
+    (optane / "model").write_text("INTEL SSDPD21K015TAM\n")
+    (optane / "firmware_rev").write_text("FW2\n")
+    stub(fake_bin / "numactl", '[[ "$1" == --cpunodebind=0 && "$2 $3" == "fio --readonly" ]]; shift; exec "$@"')
+    stub(fake_bin / "fio", 'printf "%s\\n" "$*" >> "$Z8_FIXTURE/optane.log"; cat "$Z8_FIXTURE/fio.json"')
+    (root / "fio.json").write_text(json.dumps({"jobs": [{"read": {
+        "bw_bytes": 2412345678, "iops": 2300.6, "lat_ns": {"mean": 6950000.0},
+        "clat_ns": {"percentile": {"99.000000": 7100000}}}}]}))
+    result = run("t4-d4800x", target=nvme_fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (root / "optane.log").read_text().splitlines()
+    assert len(calls) == 3 and all("--filename=/dev/nvme1n1" in call and "write" not in call for call in calls), calls
+    table = result.stdout.split("requests in flight]\n")[1].splitlines()[:3]
+    assert [line.split()[:8] for line in table] == [
+        ["read", "1M", "x", "16", "2412", "MB/s", "2301", "IOPS"], ["randread", "4k", "x", "1", "2412", "MB/s", "2301", "IOPS"],
+        ["randread", "4k", "x", "128", "2412", "MB/s", "2301", "IOPS"]], table
+    (optane / "model").write_text("another drive\n")
+    result = run("t4-d4800x", target=nvme_fixture)
+    assert result.returncode == 2 and "Found 0 D4800X drives" in result.stdout, result.stdout
+    stub(fake_bin / "numactl", ":")
+
     # The drive steps find the seven host-managed drives themselves and leave every other SATA device alone.
     drives = [diskdir / f"ata-HC620-{number}" for number in range(7)]
     for drive in [*drives, diskdir / "ata-HC620-0-part1", diskdir / "ata-SanDisk-boot"]:

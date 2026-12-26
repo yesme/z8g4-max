@@ -31,6 +31,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t3-pmem                      Collect PMem inventory and run built-in diagnostics
   t4-inventory                 Capture the complete host baseline
   t4-nvme                      List the NVMe drives with their PCIe links, firmware and health
+  t4-d4800x                    Measure the read speed and latency of the D4800X in two minutes
   t4-nvme-read                 Read both P4618 halves and the D4800X for five minutes each
   t4-hdd-status [BY_ID...]      Print the SMART reports of the seven HC620 drives and a self-test summary
   t4-hdd-start [BY_ID...]       Start background Extended SMART tests on those drives; without BY_ID, on the seven found
@@ -658,6 +659,25 @@ EOF
             sudo nvme list
             nvme_summary
             ;;
+        t4-d4800x)
+            mapfile -t found < <(grep -l SSDPD21K /sys/class/nvme/nvme*/model)
+            [[ ${#found[@]} == 1 ]] || fail "Found ${#found[@]} D4800X drives, expected one."
+            id=${found[0]%/model}
+            node=$(<"$id/device/numa_node")
+            # Read only, submitted by the CPU that the drive hangs on.
+            for mode in 'read 1M 16 1' 'randread 4k 1 1' 'randread 4k 32 4'; do
+                read -r mode size count runner <<< "$mode"
+                speed=$(sudo numactl --cpunodebind="$node" fio --readonly --name=d4800x --filename="/dev/${id##*/}n1" \
+                    --rw="$mode" --bs="$size" --iodepth="$count" --numjobs="$runner" --ioengine=libaio --direct=1 \
+                    --time_based --runtime=30 --group_reporting --output-format=json |
+                    jq -er '.jobs[0].read | [.bw_bytes / 1e6, .iops, .lat_ns.mean / 1e3, .clat_ns.percentile["99.000000"] / 1e3] | @tsv')
+                # shellcheck disable=SC2086 # The four numbers are separate arguments.
+                speeds+=$(printf '  %-8s %3s x %-3s %6.0f MB/s %8.0f IOPS %7.1f us mean %7.1f us p99' \
+                    "$mode" "$size" $(( count * runner )) $speed)$'\n'
+            done
+            nvme_summary
+            printf '\n[D4800X, block size x requests in flight]\n%s' "$speeds"
+            ;;
         t4-nvme-read)
             # The system runs from USB, so the P4618 halves and the D4800X are the only NVMe disks.
             mapfile -t found < <(lsblk -dnpro NAME,TYPE | awk '$1 ~ "/nvme" && $2 == "disk" { print $1 }')
@@ -853,7 +873,7 @@ case "$step" in
     --help|-h) usage; exit 0 ;;
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
-    t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
+    t4-inventory|t4-nvme|t4-d4800x|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
     i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
