@@ -35,12 +35,12 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t4-hdd-status [BY_ID...]      Print the SMART reports of the seven HC620 drives and a self-test summary
   t4-hdd-start [BY_ID...]       Start background Extended SMART tests on those drives; without BY_ID, on the seven found
   t5-cuda-build                Build the CUDA test utilities on the SanDisk system
-  t5-gpu-burn GPU-UUID[,GPU-UUID...]   Burn one or two V100s for 15 min, or four for 60 min
-  t5-pinned NODE0,NODE1 GPU-UUID,...   Run interleaved DDR4 H-to-D on four V100s
+  t5-gpu-burn [GPU-UUID,...]    Burn one or two V100s for 15 min, or four for 60 min; without UUIDs, all connected
+  t5-pinned [NODE0,NODE1 GPU-UUID,...]   Run interleaved DDR4 H-to-D on four V100s, by default from nodes 0,1
   i1-disks FIT_BY_ID NVME_BY_ID NVME_BY_ID [--imported]   Print the installer matching IDs
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
   i2-remote                    Check active networking and local SSH/xrdp listeners
-  i3-cuda GPU-UUID,...          Run P2P and all-reduce on the four V100s (also used at T5)
+  i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
   i4-status                    Collect pool, cold slices and boot journal, including failed units
   i4-cold-aging LOG_DIRECTORY  Test four empty cold disks with 72 GiB each and three overwrites
   i4-cold-interleaved LOG_DIRECTORY  Compare serial and 24-way overwrites of the same seeded windows, including reclaim
@@ -218,6 +218,35 @@ gpu_snapshot() {
     nvidia-smi --query-gpu=uuid,pci.bus_id,pcie.link.gen.current,pcie.link.width.current --format=csv
 }
 
+all_v100s() {
+    nvidia-smi --query-gpu=name,uuid --format=csv,noheader | sed -n 's/^.*V100.*, //p' | paste -sd,
+}
+
+gpu_sample() {
+    nvidia-smi --format=csv,noheader,nounits \
+        --query-gpu=name,pci.bus_id,temperature.gpu,temperature.memory,power.draw,pcie.link.gen.current,pcie.link.width.current,ecc.errors.uncorrected.volatile.total
+}
+
+# One line per V100 from the samples in $1. GPU Burn's own temperatures also count the display card.
+gpu_peaks() {
+    local bus readings
+    set +x
+    printf '\n[Each V100: narrowest link, peaks under load, ECC errors]\n'
+    awk -F', ' '$1 ~ /V100/ {
+            if ($3 > gpu[$2]) gpu[$2] = $3
+            if ($4 > memory[$2]) memory[$2] = $4
+            if ($5 > power[$2]) power[$2] = $5
+            if ($6 > gen[$2]) gen[$2] = $6
+            if (!($2 in width) || $7 < width[$2]) width[$2] = $7
+            errors[$2] = $8 }
+        END { for (bus in gpu) printf "%s Gen%s x%s  GPU %s C  HBM %s C  %s W  %s uncorrected\n",
+                  bus, gen[bus], width[bus], gpu[bus], memory[bus], power[bus], errors[bus] }' "$1" | sort |
+        while read -r bus readings; do
+            bus=${bus,,}
+            printf '  %s  NUMA node %s  %s\n' "${bus:4}" "$(cat "/sys/bus/pci/devices/${bus:4}/numa_node" 2>/dev/null || echo unknown)" "$readings"
+        done
+}
+
 driver_status() {
     uname -r
     modinfo -F version nvidia
@@ -348,7 +377,7 @@ check_disk_ids() {
 }
 
 run_step() {
-    local disk id node nodes="${1:-}" size duration count mode pid runner result=0 missing=0 speed speeds=''
+    local disk id node nodes="${1:-}" size duration count mode pid runner samples result=0 missing=0 speed speeds=''
     local cpu_count node_mib
     local -a selected_nodes found packages
     local version package
@@ -703,6 +732,7 @@ EOF
             ;;
         t5-cuda-build) bash host/build-cuda-checks.sh ;;
         t5-gpu-burn)
+            (( $# )) || set -- "$(all_v100s)"
             [[ $# == 1 ]] || fail 'Supply one, two or four V100 UUIDs.'
             local -a burn_ids
             IFS=, read -ra burn_ids <<< "$1"
@@ -710,16 +740,32 @@ EOF
             case "$count" in
                 1|2) duration=900 ;;
                 4) duration=3600 ;;
-                *) fail 'Supply one, two or four V100 UUIDs.' ;;
+                *) fail "Got $count V100s, expected one, two or four." ;;
             esac
             select_v100s "$1" "$count"
             gpu_snapshot
-            ./gpu_burn -m 80% -tc "$duration" || result=$?
+            samples=$(mktemp)
+            pid=$BASHPID
+            # Ctrl+C ends this shell; the sampler notices and stops by itself.
+            { set +x; while kill -0 "$pid"; do gpu_sample || true; sleep 5; done; } > "$samples" 2>/dev/null &
+            runner=$!
+            ./gpu_burn -m 80% -tc "$duration" | tee "$samples.burn" || result=$?
+            kill "$runner" 2>/dev/null || true
+            wait "$runner" 2>/dev/null || true
+            gpu_sample >> "$samples" || true
             gpu_snapshot
             kernel_events
+            gpu_peaks "$samples"
+            # GPU Burn exits 0 even when it finds a faulty GPU. Only its closing list tells.
+            if [[ $(grep -cE '^[[:space:]]GPU [0-9]+: OK$' "$samples.burn") != "$count" ]]; then
+                printf '\nGPU Burn did not report every V100 as OK.\n'
+                (( result )) || result=1
+            fi
+            rm -f -- "$samples" "$samples.burn"
             return "$result"
             ;;
         t5-pinned)
+            (( $# )) || { nodes=0,1; set -- "$nodes" "$(all_v100s)"; }
             [[ $# == 2 && "$nodes" =~ ^[0-9]+,[0-9]+$ && ${nodes%,*} != "${nodes#*,}" ]] || fail 'Supply two distinct DDR4 nodes and four V100 UUIDs.'
             numactl --hardware
             select_v100s "$2" 4
@@ -769,6 +815,7 @@ EOF
             return "$result"
             ;;
         i3-cuda)
+            (( $# )) || set -- "$(all_v100s)"
             [[ $# == 1 ]] || fail 'Supply four V100 UUIDs.'
             driver_status
             select_v100s "$1" 4

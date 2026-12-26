@@ -377,11 +377,11 @@ grep -Ei 'power.on.hours|sectors written' "$(ls -t t4-hdd-status* | head -1)"
 bash host/run-step.sh t4-inventory
 ```
 
-七盘自检和主机基线通过后进 T5。
+七盘自检和主机基线通过后进 T5。**本机 2026-12-26 通过，`exit 0`。**
 
 ## T5. 算力坞 V100 与 PCIe 拷机
 
-- T4 通过后，先在临时系统复核 T1 已装的 R580 和 P1000；T1 没装的按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 补装。关机断电接坞。逐卡、每槽两卡、四卡依次冷启动。按实际 V100 UUID 选择测试设备，脚本保存压测前后的 ECC、温度、功耗、退休页和 PCIe 查询结果。提前在临时系统按 [CUDA 工具构建步骤](INSTALL.md#算力坞验收)准备 GPU Burn、P2P、NCCL 和 pinned DMA。用 `nvidia-smi -L` 抄 UUID。单卡轮执行 `bash host/run-step.sh t5-gpu-burn GPU-REPLACE0`。双卡轮在每个槽分别执行 `bash host/run-step.sh t5-gpu-burn GPU-REPLACE0,GPU-REPLACE1`，两处 UUID 填该槽的两张卡。四卡轮执行 `bash host/run-step.sh t5-gpu-burn GPU-REPLACE0,GPU-REPLACE1,GPU-REPLACE2,GPU-REPLACE3`。脚本验证输入确为 V100，配好库和 `compare.fatbin` 路径，单卡和同槽双卡各施压 15 分钟，四卡施压 60 分钟，记录前后的 ECC、温度、功耗和链路。机旁继续看泵、VRM/HBM 与接头热浸。GPU Burn 开跑就是满载，`-m` 只调显存占用，没有降载档；热负荷的分级靠逐卡、每槽两卡、四卡这个顺序。每一级开跑的头两分钟另开终端运行 `watch -n 2 nvidia-smi --query-gpu=index,temperature.gpu,power.draw --format=csv`，温度一直上升不收敛就按 Ctrl+C，先查泵、水路里的气和冷头贴合。 [GPU Burn](https://github.com/wilicc/gpu-burn)
+- T4 通过后，先在临时系统复核 T1 已装的 R580 和 P1000；T1 没装的按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 补装。关机断电接坞。逐卡、每槽两卡、四卡依次冷启动。脚本自己找出已接的 V100，保存压测前后的 ECC、温度、功耗、退休页和 PCIe 查询结果。提前在临时系统按 [CUDA 工具构建步骤](INSTALL.md#算力坞验收)准备 GPU Burn、P2P、NCCL 和 pinned DMA。每一轮都执行同一条 `bash host/run-step.sh t5-gpu-burn`，它压测当时接着的全部 V100：一张或两张各 15 分钟，四张 60 分钟。只压其中几张时，在后面加逗号分隔的 UUID。脚本记录前后的 ECC、温度、功耗和链路，结尾每张 V100 一行：所属 NUMA 节点、链路、GPU 和 HBM 的峰值温度、峰值功耗、不可纠正 ECC 错误数，链路应为 `Gen3 x8`。GPU Burn 自己发现坏卡时仍以 0 退出，脚本改看它结尾的清单，有一张不是 `OK` 就报失败。它运行中显示的 `temps` 混有 P1000 的读数，温度以 `nvidia-smi` 为准。机旁继续看泵、VRM/HBM 与接头热浸。GPU Burn 开跑就是满载，`-m` 只调显存占用，没有降载档；热负荷的分级靠逐卡、每槽两卡、四卡这个顺序。每一级开跑的头两分钟另开终端运行 `watch nvidia-smi`，温度一直上升不收敛就按 Ctrl+C，先查泵、水路里的气和冷头贴合。 [GPU Burn](https://github.com/wilicc/gpu-burn)
 - 正常关机再换线。每次检查新增 Xid、AER、GPU ECC、PCIe 降宽，对照无坞基线核存储设备枚举。四卡通过后执行 [P2P/NCCL](INSTALL.md#算力坞验收)，再按 [pinned DMA 命令](PMEM.md#四卡-pinned-dma-验收) 验证双路 DDR4 交错下四卡能同时传输。然后做 1017 冒烟。
 
 ### T5 末的 1017 推理冒烟

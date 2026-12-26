@@ -321,10 +321,10 @@ sudo test -x "$src/all_reduce_perf" &&
     sudo umount /mnt/z8-burnin-usb
 ```
 
-T5 和 I3 都在宿主从 `z8-kit` 根执行以下命令。日志里的 `ldd` 应没有 `not found`，`libcuda.so.1` 应来自宿主的 R580。用正式启动默认的内核参数测试，再填四张 V100 的实际 UUID。`intel_iommu=off` 只用于 [PCIe 路径排查](BIOS.md#接坞后的-pcie-p2p)。T5 首轮 GPU Burn 和 [pinned DMA](PMEM.md#四卡-pinned-dma-验收)也用这个目录的产物。
+T5 和 I3 都在宿主从 `z8-kit` 根执行以下命令。日志里的 `ldd` 应没有 `not found`，`libcuda.so.1` 应来自宿主的 R580。用正式启动默认的内核参数测试，脚本自己找出四张 V100。`intel_iommu=off` 只用于 [PCIe 路径排查](BIOS.md#接坞后的-pcie-p2p)。T5 首轮 GPU Burn 和 [pinned DMA](PMEM.md#四卡-pinned-dma-验收)也用这个目录的产物。
 
 ```bash
-bash host/run-step.sh i3-cuda GPU-REPLACE0,GPU-REPLACE1,GPU-REPLACE2,GPU-REPLACE3
+bash host/run-step.sh i3-cuda
 ```
 
 脚本记录 NVLink 能力矩阵、链路状态和动态库来源，运行 P2P 带宽测试、四卡和六个两卡组合的 NCCL all-reduce 校验。四卡全互联的验收要求六对均显示 NVLink 可用且六对校验错误数为 0。某对无 NVLink 时保存实际拓扑，推理保持 `Z8_NVLINK_P2P=0`。

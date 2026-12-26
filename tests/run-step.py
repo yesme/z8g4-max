@@ -30,13 +30,21 @@ with TemporaryDirectory() as directory:
     stub(fake_bin / "journalctl", "echo kernel-capture")
     stub(fake_bin / "nvidia-smi", """
 case "$*" in
+    '--query-gpu=name,uuid --format=csv,noheader') cat "$Z8_FIXTURE/gpus" ;;
+    *--query-gpu=name,pci.bus_id*)
+        printf '%s\n' 'Quadro P1000, 00000000:91:00.0, 99, N/A, [N/A], 1, 16, [N/A]' \
+            'Tesla V100-SXM2-16GB, 00000000:3B:00.0, 61, 58, 291.50, 3, 8, 0' ;;
     *--query-gpu=name*) echo 'Tesla V100-SXM2-16GB' ;;
     '-q -d ECC,POWER,TEMPERATURE,PAGE_RETIREMENT') echo gpu-snapshot ;;
     '--query-gpu=uuid,pci.bus_id,pcie.link.gen.current,pcie.link.width.current --format=csv') echo pcie-link ;;
     *) printf 'Unexpected nvidia-smi arguments: %s\\n' "$*" >&2; exit 2 ;;
 esac
 """)
-    stub(checks / "gpu_burn", 'printf "Burn: %s %s\\n" "$CUDA_VISIBLE_DEVICES" "$*"')
+    stub(checks / "gpu_burn", """
+printf 'Burn: %s %s\\n' "$CUDA_VISIBLE_DEVICES" "$*"
+IFS=, read -ra gpus <<< "$CUDA_VISIBLE_DEVICES"
+for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/burn-$i" 2>/dev/null || echo OK)"; done
+""")
 
     def run(*args, target=script):
         return subprocess.run(["bash", str(target), *args], env=env, text=True, capture_output=True, timeout=20)
@@ -61,6 +69,27 @@ esac
     assert result.returncode == 0 and "-tc 3600" in result.stdout, result.stdout
     result = run("t5-gpu-burn", "GPU-abcd,GPU-abcd,GPU-2345,GPU-6789")
     assert result.returncode == 2 and "Duplicate GPU" in result.stdout and "\nBurn:" not in result.stdout
+
+    # Without UUIDs the step takes every V100 and leaves the display card alone.
+    (root / "gpus").write_text("Quadro P1000, GPU-0000\nTesla V100-SXM2-16GB, GPU-abcd\nTesla V100-SXM2-16GB, GPU-ef01\n")
+    result = run("t5-gpu-burn")
+    assert result.returncode == 0 and "\nBurn: GPU-abcd,GPU-ef01 -m 80% -tc 900" in result.stdout, result.stdout
+    peaks = result.stdout.split("ECC errors]\n")[1].splitlines()[0]
+    assert peaks == "  0000:3b:00.0  NUMA node unknown  Gen3 x8  GPU 61 C  HBM 58 C  291.50 W  0 uncorrected", peaks
+    # GPU Burn itself exits 0 here.
+    (root / "burn-1").write_text("FAULTY\n")
+    result = run("t5-gpu-burn")
+    assert result.returncode == 1 and "did not report every V100 as OK" in result.stdout, result.stdout
+    (root / "burn-1").unlink()
+    (root / "gpus").write_text("Quadro P1000, GPU-0000\n")
+    result = run("t5-gpu-burn")
+    assert result.returncode == 2 and "Got 0 V100s" in result.stdout and "\nBurn:" not in result.stdout, result.stdout
+    (root / "gpus").write_text("".join(f"Tesla V100-SXM2-16GB, GPU-{i}{i}\n" for i in range(4)))
+    stub(checks / "pinned-copy", 'printf "Pinned: %s %s\\n" "$CUDA_VISIBLE_DEVICES" "$*"')
+    stub(fake_bin / "numactl", '[[ "$1" == --hardware ]] || { printf "%s\\n" "$1"; shift; "$@"; }')
+    result = run("t5-pinned")
+    assert result.returncode == 0 and "\n--interleave=0,1\nPinned: GPU-00,GPU-11,GPU-22,GPU-33 512 300 h2d" in result.stdout, result.stdout
+    stub(fake_bin / "numactl", ":")
 
     # Treat disposable files as block devices only in this temporary script copy.
     fixture_host = root / "kit/host"
