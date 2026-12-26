@@ -298,10 +298,10 @@ I4 完成上述安装后重启。回到正式系统后用 `sudo daxctl list`、`
 
 两条 UPI 由 Z8 G4 主板布线决定，最高 10.4 GT/s/条。两个 DDR4 节点各有标称 96 GiB，PCIe Gen3 x8 每卡理论约 7.88 GB/s。按两路 DDR4 均匀交错和四卡同时传输估算，GPU 的净 H→D payload 在每个 UPI 方向约 7.88 GB/s 上限。DAX 文件的 CPU 跨路读取是另一项流量。llama.cpp 的 `EXPERT_MEMORY=pinned` 与 Xolotl 在两路 DDR4 交错分配锁页缓冲（默认 `tiered` 用普通内存绑定两路 DDR4，不锁页）。Linux 7.0 的 GUP 会拒绝对 fsdax 映射的长时间页 pin。 [HP 白皮书，第 3 页](https://www.workstation4u.de/hp-z8-g4-technichalwhitepaper.pdf#page=3) · [Linux 7.0 GUP](https://github.com/torvalds/linux/blob/v7.0/mm/gup.c#L1200)
 
-T5 用双路交错锁页测四卡同时 H→D 的硬件上限，也直接验证 `pinned` 和 Xolotl 的传输路径。先按[算力坞验收](INSTALL.md#算力坞验收)构建工具，再按 `numactl -H` 设置实际两个 DDR4 节点，按验机记录填四张 GPU UUID。
+T5 用双路交错锁页测四卡同时 H→D 的硬件上限，也直接验证 `pinned` 和 Xolotl 的传输路径。先按[算力坞验收](INSTALL.md#算力坞验收)构建工具，再运行下面的命令。它默认用 DDR4 节点 0、1 和接着的四张 V100；`numactl -H` 显示的 DDR4 节点不是 0、1 时，在后面写上两个节点和四张卡的 UUID。
 
 ```bash
-bash host/run-step.sh t5-pinned 0,1 GPU-REPLACE0,GPU-REPLACE1,GPU-REPLACE2,GPU-REPLACE3
+bash host/run-step.sh t5-pinned
 ```
 
 脚本选中四张 V100，用两个 DDR4 节点交错分配 staging，按卡打印 H→D 带宽并收集内核错误。
