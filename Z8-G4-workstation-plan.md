@@ -2,7 +2,7 @@
 
 2026 年 11 月 16 日 · v2.22 实施版
 
-主机名 `jackywang-xubuntu-max`，登录用户 `jackywang`。按双 8269CY、192 GiB DDR4、12×128 GiB PMem、4×V100 16 GB 和给定的槽位、SATA 接法部署。P4618 的 RAID0/XFS 承担系统、工作树和 Buildbarn 热层。槽 5 的实物为 Intel D4800X 1.5 TB U.2 双口盘，卖家已改为单口 Gen3 x4，装在 PCIe 转接卡上并加风扇。SATA0–3 与 D4800X p5 裸索引组成可重建的冷 CAS。SATA4–6 与 p9 special 组成归档池。模型从首装开始直接放在 App Direct。PMem 从 T3 起使用正式条带。
+主机名 `jackywang-xubuntu-max`，登录用户 `jackywang`。按双 8269CY、192 GiB DDR4、12×128 GiB PMem、4×V100 16 GB 和给定的槽位、SATA 接法部署。P4618 的 RAID0/XFS 承担系统、工作树和 Buildbarn 热层。槽 4 的实物为 Intel D4800X 1.5 TB U.2 双口盘，卖家已改为单口 Gen3 x4，装在 PCIe 转接卡上并加风扇。SATA0–3 与 D4800X p5 裸索引组成可重建的冷 CAS。SATA4–6 与 p9 special 组成归档池。模型从首装开始直接放在 App Direct。PMem 从 T3 起使用正式条带。
 
 将本仓库克隆或解压到目标 Linux 的普通用户目录。所有相对路径的操作默认从 `z8-kit` 根目录执行。机旁操作从 [上机操作顺序](z8-kit/host/FIRST-BOOT.md) 开始。本页第 1 节供查看整条路线，第 2–3 节保存硬件与系统配置依据。
 
@@ -37,10 +37,10 @@ T1–T5 确认二手硬件、实际枚举、起转和四卡 peer，T5 末再确�
 
 | 顺序 | 这一步接什么 | 做到什么再继续 |
 |---|---|---|
-| **T1 · CPU、BIOS 与联网** | 双 8269CY、散热器和风道、12 条 DDR4、槽 4 P1000、显示器、网线（无线过渡时加槽 7 AX210 和天线）、Ventoy 与可清空的 SanDisk | F10 设纯 UEFI、NUMA、AHCI、虚拟化等。Live 先接板载有线，缺网线时用 AX210，核 DHCP、DNS 和 APT，再准备临时系统并装 R580 显卡驱动。加负载前先抬高风扇最低转速、把两路功耗上限设到 165 W，再依次跑通用压力和 AVX-512 VNNI，记录满载频率、温度与降频事件。 [首次 Live 联网](z8-kit/host/BURN-IN.md#首次-live-联网与临时验机系统) · [CPU 拷机](z8-kit/host/BURN-IN.md#cpu-拷机) |
+| **T1 · CPU、BIOS 与联网** | 双 8269CY、散热器和风道、12 条 DDR4、槽 6 P1000、显示器、网线（无线过渡时加槽 7 AX210 和天线）、Ventoy 与可清空的 SanDisk | F10 设纯 UEFI、NUMA、AHCI、虚拟化等。Live 先接板载有线，缺网线时用 AX210，核 DHCP、DNS 和 APT，再准备临时系统并装 R580 显卡驱动。加负载前先抬高风扇最低转速、把两路功耗上限设到 165 W，再依次跑通用压力和 AVX-512 VNNI，记录满载频率、温度与降频事件。 [首次 Live 联网](z8-kit/host/BURN-IN.md#首次-live-联网与临时验机系统) · [CPU 拷机](z8-kit/host/BURN-IN.md#cpu-拷机) |
 | **T2 · DDR4** | 沿用 T1 硬件，从 Ventoy 启动 Memtest86+，再回 SanDisk 上的临时 Linux | 每路 96 GiB、共 192 GiB。Memtest86+ 默认测试集四个完整 pass，跳过 Rowhammer。再跑 Linux 144 GiB、2 小时，比较前后的 ECC 与 CPU 硬件事件。 [怎么读硬件错误](z8-kit/host/BURN-IN.md#怎么读硬件错误) |
 | **T3 · PMem** | DDR4 原位，CPU0/CPU1 各往六个空槽加 PMem | F10 查条和临时解冻。由 Xubuntu 的 `ipmctl` 提交 App Direct goal，BIOS 在重启时应用。复测混插 DDR4，再验 DAX 与裸 devdax。两路 devdax 转 kmem 后，逐路确认 DDR4 到慢节点的下沉并记录 kmem 冷启上线时间。 [PMem 配置](z8-kit/host/PMEM.md#t3-配置-app-direct) · [kmem 冷启计时](z8-kit/host/PMEM.md#t3-记录-kmem-冷启动时间) |
-| **T4 · 存储** | 槽 1 加 P4618，槽 5 加 D4800X，确认 P4618 的 Gen3 x8 上行、两个 x4 下行和两个各约 3.2 TB 的 NVMe 端点。HC620 分 1 → 4 → 7 块接 SATA0–6，光驱接 SATA7 | 查 NVMe 健康、SATA 冷启、每盘 `host-managed` 与 zone 类型。七盘并行 SMART 长自检，复验当前网络与七盘同跑。 [P4618 链路检查](z8-kit/host/BURN-IN.md#p4618-链路与双控制器) · [七盘慢扫](z8-kit/host/BURN-IN.md#七块-hc620-并行慢扫) |
+| **T4 · 存储** | 槽 1 加 P4618，槽 4 加 D4800X，确认 P4618 的 Gen3 x8 上行、两个 x4 下行和两个各约 3.2 TB 的 NVMe 端点。HC620 分 1 → 4 → 7 块接 SATA0–6，光驱接 SATA7 | 查 NVMe 健康、SATA 冷启、每盘 `host-managed` 与 zone 类型。七盘并行 SMART 长自检，复验当前网络与七盘同跑。 [P4618 链路检查](z8-kit/host/BURN-IN.md#p4618-链路与双控制器) · [七盘慢扫](z8-kit/host/BURN-IN.md#七块-hc620-并行慢扫) |
 | **T5 · 算力坞** | 复核 T1 已装的 R580 显卡驱动。主机硬件通过后断电，槽 2/3 装直通卡，接 V100 | 逐卡 → 每槽两卡 → 四卡，验 Gen3 x8、六对 NVLink P2P、NCCL、单卡/同槽双卡/四卡拷机、pinned H→D。最后跑 1017 冒烟，再关机断开 V100，转正式安装。 [T5 推理冒烟](z8-kit/host/BURN-IN.md#t5-末的-1017-推理冒烟) |
 
 ### 第二阶段 · 正式安装和上线
@@ -55,7 +55,7 @@ T1–T5 确认二手硬件、实际枚举、起转和四卡 peer，T5 末再确�
 | **I6 · 推理与 harness** | 用 llama.cpp v1.0.0、四张 V100 和一套 PMem 上的 1017 权重，验 128K 单槽目标、工具闭环和实际 harness，再保存参数并启动推理服务。OMP、Pi、DSH 可用已有密钥直连 DeepSeek 官方 API。各 CLI 验证账号、模型和工作树。 [推理](z8-kit/inference/README.md) · [服务配置](z8-kit/host/CPU-PLACEMENT.md#启停本地模型) · [CLI](z8-kit/harness/README.md) |
 | **I7 · 正式联调与恢复** | 冷启动检查 SSH、存储链和远程显示。验证本地 DeepSeek 启停时让出和归还 I5 已配置的核心，然后做一次 8 小时的编译、推理和 I/O 混合负载。保存引导、盘表、GUID、驱动/内核版本、服务配置及项目数据的独立副本。 [CPU 分核与启停](z8-kit/host/CPU-PLACEMENT.md) · [整机拷机](z8-kit/host/BURN-IN.md) |
 
-DIMM 上的 **PMem100** 在 T3 验，测试时提交的 goal 和 namespace 供正式系统沿用。槽 5 的 **D4800X** 是 NVMe SSD，在 T4 随 HC620 一起做裸盘检查，正式安装 I4 再用于建池。
+DIMM 上的 **PMem100** 在 T3 验，测试时提交的 goal 和 namespace 供正式系统沿用。槽 4 的 **D4800X** 是 NVMe SSD，在 T4 随 HC620 一起做裸盘检查，正式安装 I4 再用于建池。
 
 [镜像和校验文件](https://www.cdimage.ubuntu.com/xubuntu/releases/26.04/release/) · [Xubuntu 26.04 支持周期](https://xubuntu.org/release/26.04/)
 
@@ -66,17 +66,17 @@ DIMM 上的 **PMem100** 在 T3 验，测试时提交的 goal 和 namespace 供�
 | 1 | P4618，`Bifurcation = Auto`，双 CPU 且不装 Thunderbolt 3 卡时为 Gen3 x8 |
 | 2 | x16→x8/x8 直通卡，接两张 V100 |
 | 3 | x16→x8/x8 直通卡，接两张 V100 |
-| 4 | P1000，主显示 |
-| 5 | D4800X，Gen3 x4，加支架托住 |
-| 6 | 空，被槽 5 的转接卡和风扇挡住 |
+| 4 | D4800X，Gen3 x4 |
+| 5 | 空，被槽 4 的转接卡和散热片挡住 |
+| 6 | P1000，主显示 |
 | 7 | AX210 过渡，蓝牙经内部 USB。有线确认后拔卡，槽位空出 |
 | SATA0–6 / SATA7 | 7×HC620 SATA / 原装光驱 |
 
-F10 首装使用 **纯 UEFI，Legacy/CSM 和 Secure Boot 都关闭**。Fast Boot 关、SATA Controller Enable、SATA RAID Mode Disable、sSATA Controller Disable、SATA0–7 打开、Primary Graphics Slot 4、Slot 2/3 Bifurcation x8/x8、NUMA 和 HT 开、SNC 关。DDR4-only 先在 CPU0 和 CPU1 **各**插 DIMM 1/3/5/8/10/12。混插时 DDR4 留原位，CPU0 和 CPU1 各往 DIMM 2/4/6/7/9/11 加 PMem，再配置 App Direct。槽号以 CPU0/CPU1 各自的主板丝印为准。 [F10 配置手册](z8-kit/host/BIOS.md) · [HP QuickSpecs，双路 192 GB 配置](https://h30434.www3.hp.com/psg/attachments/psg/Business-PC-Workstation-POS/44704/1/Z8%20G4%20Quickspecs%20v67.pdf#page=22) · [HP Optane 白皮书，24 条混插](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=22)
+F10 首装使用 **纯 UEFI，Legacy/CSM 和 Secure Boot 都关闭**。Fast Boot 关、SATA Controller Enable、SATA RAID Mode Disable、sSATA Controller Disable、SATA0–7 打开、Primary Graphics Slot 6、Slot 2/3 Bifurcation x8/x8、NUMA 和 HT 开、SNC 关。DDR4-only 先在 CPU0 和 CPU1 **各**插 DIMM 1/3/5/8/10/12。混插时 DDR4 留原位，CPU0 和 CPU1 各往 DIMM 2/4/6/7/9/11 加 PMem，再配置 App Direct。槽号以 CPU0/CPU1 各自的主板丝印为准。 [F10 配置手册](z8-kit/host/BIOS.md) · [HP QuickSpecs，双路 192 GB 配置](https://h30434.www3.hp.com/psg/attachments/psg/Business-PC-Workstation-POS/44704/1/Z8%20G4%20Quickspecs%20v67.pdf#page=22) · [HP Optane 白皮书，24 条混插](https://h10032.www1.hp.com/ctg/Manual/c06527302.pdf#page=22)
 
 **内网首装保留 VT-x、VT-d、默认 PCIe ACS、Intel ME 和 HP Sure Start 的固件恢复。** VT-x 给 KVM 等虚拟机提供 CPU 硬件加速，裸机 Buck2 和 1017 的性能继续按实测记录。关闭不用的 AMT、PXE、TXT 和 HP Sure Recover，保持设备级 DriveLock 未启用。新装 XFS 根若没有使用 TPM 解锁或密钥，可关闭 TPM State。接坞后先记录真实 NVLink 和 PCIe 拓扑，需使用裸机 PCIe P2P 时，按 NVIDIA 要求用 GRUB 单次关闭 Intel IOMMU 做该路径测试。 [F10 各项取值](z8-kit/host/BIOS.md#内网主机的安全与虚拟化设置) · [HP 服务手册](https://kaas.hpcloud.hp.com/pdf-public/pdf_6792418_en-US-1.pdf) · [NVIDIA 多 GPU 指南](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html#host-iommu-hardware-pci-access-control-services-and-vms)
 
-按 Esc → F10 后，在 `Advanced → Secure Boot Configuration → Configure Legacy Support and Secure Boot` 选择 **Legacy Support Disable and Secure Boot Disable**。保存后如出现 Boot Mode Change，输入屏幕确认码。保留 `UEFI Boot Order`，用 F9 选 Ventoy UEFI 后在菜单选 Memtest86+ 或 Xubuntu Desktop，验机从 SanDisk 启动，I1 装好正式系统后才选 FIT 的 UEFI 引导项。在 `Boot Options` 把 `After Power Loss` 设为 `Power Off`，按算力坞接线记录手动上电。在 `Slot Settings` 保持槽 1 的 Bifurcation 为 Auto，槽 2/3 改为 x8/x8（若固件提供该项），槽 5/7 保持 Enable。保存后先从 P1000 看一次 POST，再进入 Linux 核验。 [HP F10 设置](https://support.hp.com/ee-en/document/ish_9642671-9641393-16)
+按 Esc → F10 后，在 `Advanced → Secure Boot Configuration → Configure Legacy Support and Secure Boot` 选择 **Legacy Support Disable and Secure Boot Disable**。保存后如出现 Boot Mode Change，输入屏幕确认码。保留 `UEFI Boot Order`，用 F9 选 Ventoy UEFI 后在菜单选 Memtest86+ 或 Xubuntu Desktop，验机从 SanDisk 启动，I1 装好正式系统后才选 FIT 的 UEFI 引导项。在 `Boot Options` 把 `After Power Loss` 设为 `Power Off`，按算力坞接线记录手动上电。在 `Slot Settings` 保持槽 1 的 Bifurcation 为 Auto，槽 2/3 改为 x8/x8（若固件提供该项），槽 4/6/7 保持 Enable。保存后先从 P1000 看一次 POST，再进入 Linux 核验。 [HP F10 设置](https://support.hp.com/ee-en/document/ish_9642671-9641393-16)
 
 ```bash
 test -d /sys/firmware/efi && echo 'UEFI boot'
@@ -105,7 +105,7 @@ HP 的公开 F10 手册未确认 Z8 G4 能让硬盘分批起转，供电按七�
 
 ### HC620 与 D4800X
 
-七块 HC620 保留 Linux 7.0 默认 I/O 调度器。每盘盘头的 524 个 conventional 区照常由 dm-zoned 管理。槽 5 的 D4800X 承接随机写缓冲，普通区有条件可作后台回收目的地。T4 确认 SATA 512e、`host-managed` 和 256 MiB 区。I4 通过 SATA by-id 和同卡 GPT 标签识别配对。`dmzadm --format` 只用于首次或明确重建，冷盘 `--seq=96`，ZFS 盘 `--seq=320`，两组 mapper 接受 52,080–52,156 个完整 chunk，冷盘上固定切 52,080 个。 [分区和首次初始化](z8-kit/storage/README.md#2-建-gpt-与初始化-dm-zoned)
+七块 HC620 保留 Linux 7.0 默认 I/O 调度器。每盘盘头的 524 个 conventional 区照常由 dm-zoned 管理。槽 4 的 D4800X 承接随机写缓冲，普通区有条件可作后台回收目的地。T4 确认 SATA 512e、`host-managed` 和 256 MiB 区。I4 通过 SATA by-id 和同卡 GPT 标签识别配对。`dmzadm --format` 只用于首次或明确重建，冷盘 `--seq=96`，ZFS 盘 `--seq=320`，两组 mapper 接受 52,080–52,156 个完整 chunk，冷盘上固定切 52,080 个。 [分区和首次初始化](z8-kit/storage/README.md#2-建-gpt-与初始化-dm-zoned)
 
 - **冷 CAS**。SATA0–3 位于机箱原生盘位，单盘八片，每片约 1.59 TiB。D4800X p1–p4 各 24 GiB，p5 的 848 GiB 裸索引也切 32 个。分片使用稳定的 dm-linear 名称。冷盘临时缺席时按 24 个分片运行，其余冷盘和 ZFS 可继续服务。更换盘只重建该盘的八份索引及 checkpoint。每月 SMART 扩展自检加每日取证，有介质错误证据的盘才做逻辑扫描。
 - **普通数据**。SATA4–6 位于三盘笼，分别配 D4800X p6–p8 的 80 GiB 缓存，组成三盘 RAIDZ1。p9 取尾部约 213.26 GiB 作 special，预计有 2 GiB 内嵌 ZIL。`z8data/other` 使用 `recordsize=1M,special_small_blocks=16K,compression=zstd-3`，`z8data/reserve` 预留初始可用量的 10%。保留 `autotrim=on`、每月 scrub、ARC 1–4 GiB。单 special 所在整卡损坏时从独立备份恢复。 [建池与属性](z8-kit/storage/README.md#3-建-zfs-池与-legacy-mount-数据集)
