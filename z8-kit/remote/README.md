@@ -59,7 +59,7 @@ journalctl --user -b -u app-dev.lizardbyte.app.Sunshine.service --no-pager
 nvidia-smi encodersessions
 ```
 
-如果接坞后**画面**落到错误 GPU，先确认 F10 的主显卡是槽 4。P1000 的 PCI 地址以接坞后为准。需要显式固定时，为 LightDM 本机 `seat0` 指定 `/etc/X11/z8-console.conf`，在 `/etc/lightdm/lightdm.conf.d/90-z8-console.conf` 写 `[Seat:seat0]` 和 `xserver-config=z8-console.conf`。Xorg 配置用下面的 `Device` 与 `Screen`。示例 `0000:3b:00.0` 转成十进制 `PCI:59:0:0`，实际安装前替换。通过 SSH 保持一条连接，再重启显示管理器验证本地桌面。若启动失败，移走该 LightDM drop-in 后重启显示管理器即可回退。 [LightDM seat 配置](https://github.com/ubuntu/lightdm/blob/main/data/lightdm.conf) · [Xubuntu Xorg BusID](https://manpages.ubuntu.com/manpages/resolute/man5/xorg.conf.5.html)
+如果接坞后**画面**落到错误 GPU，先确认 F10 的主显卡是槽 6。P1000 的 PCI 地址以接坞后为准。需要显式固定时，为 LightDM 本机 `seat0` 指定 `/etc/X11/z8-console.conf`，在 `/etc/lightdm/lightdm.conf.d/90-z8-console.conf` 写 `[Seat:seat0]` 和 `xserver-config=z8-console.conf`。Xorg 配置用下面的 `Device` 与 `Screen`。示例 `0000:3b:00.0` 转成十进制 `PCI:59:0:0`，实际安装前替换。通过 SSH 保持一条连接，再重启显示管理器验证本地桌面。若启动失败，移走该 LightDM drop-in 后重启显示管理器即可回退。 [LightDM seat 配置](https://github.com/ubuntu/lightdm/blob/main/data/lightdm.conf) · [Xubuntu Xorg BusID](https://manpages.ubuntu.com/manpages/resolute/man5/xorg.conf.5.html)
 
 ```text
 Section "Device"
