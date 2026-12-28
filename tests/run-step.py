@@ -259,6 +259,74 @@ esac
     (fake_bin / "udevadm").unlink()
     (fake_bin / "findmnt").unlink()
 
+    # The FIT gets the Live system from Ventoy, its GRUB entry and the first backup. The copy counts only
+    # when it reads back right after the partition was mounted again.
+    shutil.copytree(script.parent, fixture_host, dirs_exist_ok=True, ignore=shutil.ignore_patterns(script.name))
+    tools, menu = root / "tools", root / "etc/42_z8_recovery"
+    (root / "dev/sdc3").touch()
+    (root / "etc/systemd/system").mkdir(parents=True)
+    stub(fake_bin / "lsblk", f"""
+case "$*" in
+    '-nro PKNAME,LABEL') printf 'sda \\nsdb Ventoy\\nsdb VTOYEFI\\nsdc Z8TOOLS\\n' ;;
+    '-nro PATH,PARTN /dev/sdb') printf '/dev/sdb \\n{root}/dev/sdb1 1\\n' ;;
+    '-nro PKNAME /dev/sdc2') echo sdc ;;
+    '-nro PATH,LABEL /dev/sdc') printf '/dev/sdc \\n/dev/sdc2 Z8BOOT\\n{root}/dev/sdc3 Z8TOOLS\\n' ;;
+    *) exit 1 ;;
+esac
+""")
+    stub(fake_bin / "findmnt", f"""
+case "$*" in
+    '-nro SOURCE -M /boot') echo /dev/sdc2 ;;
+    '-nro TARGET --source {root}/dev/sdb1') printf '%s\\n' '{root}/ventoy\\x20disk' ;;
+    *) exit 1 ;;
+esac
+""")
+    for tool in ("mount", "umount"):
+        stub(fake_bin / tool, f'echo "{tool} $*"')
+    stub(fake_bin / "git", '[[ "$*" == "-C .. archive HEAD" ]]; tar -cf - host/run-step.sh')
+    stub(fake_bin / "update-grub", f'sh {menu} > {root}/grub.cfg')
+    stub(fake_bin / "grub-script-check", '[[ -s "$1" ]]')
+    recovery, text = fixture.with_name("recovery-step.sh"), fixture.read_text()
+    for old, new in (("/mnt/z8-tools", tools), ("/mnt/z8-ventoy", root / "mnt"),
+                     ("/etc/default/grub.d", root / "etc/grub.d"), ("/etc/grub.d/42", root / "etc/42"),
+                     ("/boot/grub/grub.cfg", root / "grub.cfg"), ("/etc/apt/apt.conf.d/", f"{root}/etc/"),
+                     ("/etc/z8-storage", root / "etc/z8-storage"), ("/usr/local/sbin/", f"{fake_bin}/")):
+        assert old in text, old
+        text = text.replace(old, str(new))
+    recovery.write_text(text)
+    # A Ventoy disk that cannot be mounted ends the step.
+    (fake_bin / "findmnt").rename(fake_bin / "findmnt.on")
+    stub(fake_bin / "findmnt", "exit 1")
+    stub(fake_bin / "mount", "exit 32")
+    result = run("i1-recovery", target=recovery)
+    assert result.returncode == 2 and "Cannot mount" in result.stdout, result.stdout
+    (fake_bin / "findmnt.on").rename(fake_bin / "findmnt")
+    stub(fake_bin / "mount", 'echo "mount $*"')
+    result = run("i1-recovery", target=recovery)
+    assert result.returncode == 2 and "Ventoy needs xubuntu-26.04.1" in result.stdout and not tools.exists(), result.stdout
+    iso = "xubuntu-26.04.1-desktop-amd64.iso"
+    (ventoy / "iso").mkdir()
+    (ventoy / "iso" / iso).write_text("live\n")
+    result = run("i1-recovery", target=recovery)
+    assert result.returncode == 2 and "is damaged" in result.stdout and not menu.exists(), result.stdout
+    recovery.write_text(re.sub(r"[0-9a-f]{64}(?=  \S+/iso/)", hashlib.sha256(b"live\n").hexdigest(), text))
+    backup = fixture_host / "z8-recovery-backup.sh"
+    stub(backup, 'if [[ "$1" == --stdout ]]; then tar -cf - "$0"; else echo "$1" >> "$Z8_FIXTURE/backup.log"; fi')
+    result = run("i1-recovery", target=recovery)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tools / "iso" / iso).read_text() == "live\n" and (tools / "z8g4-max/host/run-step.sh").exists()
+    assert (tools / "autoinstall.yaml").read_text() == filled.read_text() and (tools / "autoinstall.yaml").stat().st_mode & 0o777 == 0o600
+    assert (root / "grub.cfg").read_text() == script.with_name("grub-fit-recovery.cfg.example").read_text()
+    assert (root / "etc/grub.d/54-z8-fit-menu.cfg").read_text() == "GRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n"
+    assert (root / "backup.log").read_text() == "--refresh-boot\n" and (root / "etc/99z8-fit-boot").exists()
+    assert [path.suffix for path in (ventoy / "z8").glob("z8-recovery-*")] == [".tar"]
+    actions = re.findall(r"^(?:u?mount) .*$", result.stdout, re.M)
+    assert actions == [f"mount -t ext4 -o noatime {root}/dev/sdc3 {tools}", f"umount {tools}",
+                       f"mount -t ext4 -o ro {root}/dev/sdc3 {tools}", f"umount {tools}"], actions
+    for tool in ("findmnt", "mount", "umount", "git", "update-grub", "grub-script-check", "z8-recovery-backup"):
+        (fake_bin / tool).unlink()
+    (root / "systemctl.log").unlink()
+
     # The remote desktop's session stays off the local desktop's bus.
     remote, xrdp = root / "kit/remote", root / "etc/xrdp"
     shutil.copytree(script.parents[1] / "remote", remote)
