@@ -48,7 +48,8 @@ dsh --version
 在启动 CLI 的交互 SSH shell 内读入密钥。通过 `agent-session.sh` 新建 OMP、Pi 或 DSH 会话时，脚本把密钥传给该新会话，即使 tmux 服务已在运行。凭证通过环境变量交给进程，命令历史和配置样例只记录变量名。每条启动命令在各自 worktree 执行。
 
 ```bash
-read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY
+printf 'DeepSeek API key: '
+read -rs DEEPSEEK_API_KEY
 printf '\n'
 export DEEPSEEK_API_KEY
 omp models find deepseek-flash

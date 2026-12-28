@@ -15,6 +15,8 @@
 
 从仓库的 `z8-kit` 目录运行 `bash host/run-step.sh --help` 查看可执行步骤。Live、SanDisk 和正式系统都用同一个入口。`GPU-REPLACE…`、磁盘 by-id 和节点号用上一步实测值填。脚本把执行过程、退出码和日志绝对路径同时显示在终端。
 
+步骤脚本用 bash 运行，登录 shell 是 zsh 也一样。直接粘贴手册里带 `#` 注释的命令时，zsh 要先打开注释：在 `~/.zshrc` 里加一行 `setopt interactivecomments`。
+
 默认写到 `~/z8-burnin/steps/`，每次运行生成新文件。Live 退出前按[挂载 Ventoy 与保存日志](INSTALL.md#挂载-ventoy-与保存-live-日志)把文件复制到三星 T3。后续排查时直接附上 `Log:` 后那份日志。压测或温度采样可在对应终端按 Ctrl+C 停止。
 
 ## 1. T1–T4 验主机

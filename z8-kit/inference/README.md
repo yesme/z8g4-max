@@ -109,7 +109,8 @@ DS41_ENGRAM="$DS41_MODEL_DIR/DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
 ```bash
 export LLAMA_BUILD Z8_CUDA_RUNTIME DS41_GGUF
 export CUDA_VISIBLE_DEVICES=GPU-REPLACE0,GPU-REPLACE1,GPU-REPLACE2,GPU-REPLACE3
-export Z8_DRAM_INTERLEAVE=0,1  # 改成 T3 记录的两个 DDR4 节点。
+# 改成 T3 记录的两个 DDR4 节点。
+export Z8_DRAM_INTERLEAVE=0,1
 bash "$kit/inference/serve-llama.sh"
 ```
 
@@ -191,7 +192,8 @@ llama.cpp 按上述阶梯仍达不到项目所需的 128K 时才验证。#1277 �
         --model "$GGUF_FIRST" --engram "$ENGRAM_GGUF" --tokenizer "$TOKENIZER_DIR" \
         --output "$PWD/1cat-4x16.yaml"
     export CUDA_VISIBLE_DEVICES=GPU-REPLACE0,GPU-REPLACE1,GPU-REPLACE2,GPU-REPLACE3
-    read -rsp 'Local API key: ' VLLM_API_KEY
+    printf 'Local API key: '
+    read -rs VLLM_API_KEY
     echo
     export VLLM_API_KEY
     numactl --interleave=0,1 bash "$kit/inference/serve-1cat.sh" "$repo" "$PWD/1cat-4x16.yaml"
