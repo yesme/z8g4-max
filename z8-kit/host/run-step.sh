@@ -41,7 +41,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i1-install                   In the Live session, run from Ventoy: install mdadm, check the imported file and release the installer
   i1-setup                     After the first boot, install the base packages, set the mount options and rebuild the initramfs
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
-  i2-xrdp                      Set up a separate remote Xfce desktop, reached through SSH
+  i2-xrdp                      Set up a separate remote Xfce desktop on port 3389
   i2-remote                    Check active networking and local SSH/xrdp listeners
   i3-sunshine                  Set up Sunshine, which streams the desktop on the P1000 to Moonlight
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
@@ -984,9 +984,6 @@ EOF
             sudo apt-get update
             sudo apt-get install -y xrdp xorgxrdp dbus-daemon
             [[ -e "$HOME/.xsession" ]] || install -m 0700 remote/xsession.example "$HOME/.xsession"
-            # Only this machine reaches the port. Clients come through SSH.
-            sudo sed -i 's|^port=3389$|port=tcp://127.0.0.1:3389|' /etc/xrdp/xrdp.ini
-            grep -qxF 'port=tcp://127.0.0.1:3389' /etc/xrdp/xrdp.ini || fail '/etc/xrdp/xrdp.ini has another port line. Check it by hand.'
             # The desktop at the machine and the remote one belong to the same user. Keep the remote one off its bus.
             grep -q '^unset DBUS_SESSION_BUS_ADDRESS' /etc/xrdp/startwm.sh ||
                 sudo sed -i '\|^test -x /etc/X11/Xsession |i unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR' /etc/xrdp/startwm.sh

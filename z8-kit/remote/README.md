@@ -51,7 +51,7 @@ echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-key-only.c
 sudo sshd -t && sudo systemctl restart ssh
 ```
 
-重启后先停在登录界面，从自己的电脑验证网络与 SSH 能自行恢复。把 [SSH 样例](ssh_config.example)的 Host 块合并到客户端 `~/.ssh/config`，`HostName` 填保留 IP 或 Tailscale 名称。`ssh z8` 登录，`ssh -NT z8-ports` 转发 RDP 和推理端口。Linux 客户端访问编译农场用 `ssh -NT z8-build`，客户端的 18980、18983 分别转到 max 的 8980 和 8983。
+重启后先停在登录界面，从自己的电脑验证网络与 SSH 能自行恢复。把 [SSH 样例](ssh_config.example)的 Host 块合并到客户端 `~/.ssh/config`，`HostName` 填保留 IP 或 Tailscale 名称。`ssh z8` 登录，`ssh -NT z8-ports` 转发推理端口。Linux 客户端访问编译农场用 `ssh -NT z8-build`，客户端的 18980、18983 分别转到 max 的 8980 和 8983。
 
 ## Tailscale
 
@@ -63,7 +63,7 @@ sudo tailscale up
 tailscale ip -4
 ```
 
-登录默认 180 天到期，到期后远程就断了。在管理页对这台机器选 `Disable key expiry`。SSH、xrdp 的 tunnel 和 Moonlight 都可以用 Tailscale 的地址。 [密钥到期](https://tailscale.com/kb/1028/key-expiry)
+登录默认 180 天到期，到期后远程就断了。在管理页对这台机器选 `Disable key expiry`。SSH、RDP 和 Moonlight 都可以用 Tailscale 的地址。 [密钥到期](https://tailscale.com/kb/1028/key-expiry)
 
 ## xrdp
 
@@ -73,20 +73,11 @@ xrdp 给一个独立的远程 Xfce 桌面，本机停在登录界面时也能用
 bash host/run-step.sh i2-xrdp
 ```
 
-它安装 xrdp，把 [`xsession.example`](xsession.example) 复制到 `~/.xsession`，让 3389 只在本机监听，并在 `/etc/xrdp/startwm.sh` 里清掉两个环境变量，避免远程桌面的 `DISPLAY` 传到本机桌面的用户总线。最后应打印 `127.0.0.1:3389` 的监听。
+它安装 xrdp，把 [`xsession.example`](xsession.example) 复制到 `~/.xsession`，并在 `/etc/xrdp/startwm.sh` 里清掉两个环境变量，避免远程桌面的 `DISPLAY` 传到本机桌面的用户总线。最后应打印 3389 的监听。
 
-平板和手机经 Tailscale 连。在 Z8 上把 Tailscale 地址的 3389 转到本机的 xrdp，只有同一 tailnet 的设备能访问，重启后自动恢复。平板装 Tailscale 并登录同一账号，RDP 客户端的电脑名填 `tailscale ip -4` 打印的地址。 [Tailscale TCP 转发](https://tailscale.com/kb/1242/tailscale-serve)
+RDP 客户端的电脑名填 Z8 的局域网地址，不在家时填 `tailscale ip -4` 打印的地址，选择 Xorg，用 `jackywang` 和系统密码登录。
 
-```bash
-sudo tailscale serve --bg --tcp=3389 tcp://127.0.0.1:3389
-tailscale serve status
-```
-
-电脑也可以这样连，或者开 SSH tunnel 后连 `127.0.0.1:13389`。都选择 Xorg，用 `jackywang` 和系统密码登录：
-
-```bash
-ssh -NT -L 13389:127.0.0.1:3389 jackywang@Z8的地址
-```
+xrdp 在所有地址上监听，局域网里的机器可以直接连，所以挡在前面的只有系统密码，而这个账号有 `sudo` 权限。密码要够强，路由器不要把 3389 转发到外网。
 
 登录失败时看 `journalctl -u xrdp -u xrdp-sesman` 和 `~/.xsession-errors`。分别在本机 Xfce 已登录和未登录时测试一次。`bash host/run-step.sh i2-remote` 一次打印当前网络、SSH 配置校验、服务状态与本机的 22/3389 监听。
 

@@ -188,9 +188,9 @@ Git worktree 共享 `.git` 对象库，每棵树的 `buck-out` 和 materializer 
 
 | 入口 | 用途 | 初始设置 |
 |---|---|---|
-| SSH + tmux | CLI、文件管理、维护 | 首装优先用板载有线，缺网线时用 AX210。客户端合并 SSH 样例后，`ssh jackywang-xubuntu-max` 以 `jackywang` 登录。公钥先双会话验证，按需用 SSH 隧道访问 RDP 与推理 |
+| SSH + tmux | CLI、文件管理、维护 | 首装优先用板载有线，缺网线时用 AX210。客户端合并 SSH 样例后，`ssh jackywang-xubuntu-max` 以 `jackywang` 登录。公钥先双会话验证，按需用 SSH 隧道访问推理 |
 | Sunshine + Moonlight | 控制 P1000 上的本机 XFCE/X11 显示会话 | 接真实或兼容虚拟屏，固定 1080p60 H.264、P1000 NVENC 和 X11 捕获。验证登录用户权限、音频、鼠标键盘、重启后可连接；只在私有网络开放所需端口 |
-| xrdp + xorgxrdp + XFCE | 独立图形登录 | 以 `jackywang` 登录 Xorg，`~/.xsession` 通过 `dbus-run-session` 启动 Xfce。分别在本机控制台已登录和未登录时验证。默认监听 loopback，通过 SSH tunnel 连接 |
+| xrdp + xorgxrdp + XFCE | 独立图形登录 | 以 `jackywang` 登录 Xorg，`~/.xsession` 通过 `dbus-run-session` 启动 Xfce。分别在本机控制台已登录和未登录时验证。监听所有地址，局域网和 Tailscale 里的机器直接连接 |
 
 [P1000 图形规格](https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/productspage/quadro/quadro-desktop/v2/NVIDIA%20Professional%20Graphics%20Line%20Card.pdf) · [Sunshine 配置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html) · [xrdp 官方仓库](https://github.com/neutrinolabs/xrdp) · [Ubuntu xorgxrdp](https://packages.ubuntu.com/en/resolute/xorgxrdp)
 
