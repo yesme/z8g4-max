@@ -1,7 +1,8 @@
 # Import this as autoinstall.yaml in the Xubuntu Desktop installer.
 autoinstall:
   version: 1
-  timezone: Asia/Shanghai
+  locale: en_US.UTF-8
+  timezone: Asia/Singapore
   shutdown: poweroff
   refresh-installer:
     update: false
