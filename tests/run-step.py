@@ -296,7 +296,7 @@ esac
     assert unit in (root / ".config/autostart/z8-sunshine.desktop").read_text()
     # With a desktop up it starts right away, and settings made since then stay.
     config.write_text("mine\n")
-    stub(fake_bin / "systemctl", '[[ "$2" != show-environment ]] || echo DISPLAY=:0\n[[ "$2" != is-active ]] || { echo failed; exit 3; }')
+    stub(fake_bin / "systemctl", '[[ "$XDG_RUNTIME_DIR" == /run/user/* && "$DBUS_SESSION_BUS_ADDRESS" == "unix:path=$XDG_RUNTIME_DIR/bus" ]]\n[[ "$2" != show-environment ]] || echo DISPLAY=:0\n[[ "$2" != is-active ]] || { echo failed; exit 3; }')
     result = run("i3-sunshine", target=fixture)
     assert result.returncode == 3 and "Log in to Xfce" not in result.stdout and config.read_text() == "mine\n", result.stdout
     (fake_bin / "systemctl").write_text(normal_systemctl)
