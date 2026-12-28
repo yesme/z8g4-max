@@ -258,41 +258,24 @@ sudo daxctl list --devices
 
 ## I4 在正式系统复用 PMem
 
-I4 在正式系统启动后插回 SanDisk。用 `lsblk -o NAME,PATH,MODEL,SERIAL,FSTYPE,MOUNTPOINTS` 定位 SanDisk 的 ext4 根分区，按下面命令只读挂载。从 `/mnt/z8-burnin-usb/home/<验机用户名>/z8-burnin` 取回 T3 的四个 namespace UUID 和两份 env，将 env 复制到正式系统的 `z8-kit` 根目录。复制后执行 `sudo umount /mnt/z8-burnin-usb`，再拔下 SanDisk。
+T3 的 goal、namespace 和 XFS 都在模块上，换系统后直接沿用，不需要 SanDisk。从 `z8-kit` 根运行：
 
 ```bash
-sudo mkdir -p /mnt/z8-burnin-usb
-sudo mount -t ext4 -o ro,noload /dev/REPLACE_SANDISK_ROOT_PARTITION /mnt/z8-burnin-usb
+bash host/run-step.sh i4-pmem
+sudo reboot
 ```
 
-`pmem-model.env` 按 socket 填两路 fsdax UUID，`pmem-kmem.env` 按 socket 填两路 devdax UUID，并沿用 T3 验证过的 `Z8_MEMMAP_ON_MEMORY` 与 `Z8_ENABLE_DEMOTION`。正式 Xubuntu 26.04.1 启动后用 `ndctl` 对照。BIOS 已应用的 goal、namespace 和已格式化的 DAX 模型卷跨系统保留。
-
-按保存的 UUID 启用正式条带和 kmem 服务。
+它按 T3 起的名称找到四个 namespace，填好 `/etc/z8-storage/` 里的两份 env，装好脚本、单元、sysctl 和启动参数，然后挂上模型卷。这一步不格式化任何设备。慢内存从下一次开机起生效，所以要重启。重启后运行：
 
 ```bash
-sudo apt install ndctl daxctl jq dmsetup xfsprogs
-sudo ndctl list -RNXu
-sudo install -d -m 0755 /etc/z8-storage /srv/pmem-model
-# 把 T3 保存并已核对 UUID 的两个 env 文件放在 z8-kit 根。
-sudo install -m 0600 pmem-model.env pmem-kmem.env /etc/z8-storage/
-sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-kmem.sh host/pmem-device-wait.sh /usr/local/sbin/
-sudo install -m 0644 host/systemd/z8-pmem-{model,kmem}.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo install -m 0644 host/90-z8-tiering.conf.example /etc/sysctl.d/90-z8-tiering.conf
-sudo systemctl enable z8-pmem-kmem.service z8-pmem-model.service
+bash host/run-step.sh t3-kmem
+findmnt /srv/pmem-model
+sudo z8-recovery-backup --refresh-boot
 ```
 
-### 设置 memmap 启动参数
+`t3-kmem` 的两行下沉检查都应是 `PASS`，`kernel.numa_balancing` 应为 `2`，模型卷应为 `xfs` 且带 `dax=always`。最后一条把改过的启动菜单记为新基线，并写一份备份。推理服务依赖 `/srv/pmem-model`。
 
-T3 的 SanDisk 由 `t3-kmem-setup` 写入，I4 的正式系统在自己的根文件系统再写一次。使用 `Z8_MEMMAP_ON_MEMORY=1` 时保留 `memory_hotplug.memmap_on_memory=on`，必要时按 T3 实测改为 `force`。`Z8_MEMMAP_ON_MEMORY=0` 时从装好的文件里删除 memmap 参数，保留 `offline`。
-
-```bash
-sudo install -d /etc/default/grub.d
-sudo install -m 0644 host/60-z8-pmem.cfg.example /etc/default/grub.d/60-z8-pmem.cfg
-sudo update-grub
-```
-
-I4 完成上述安装后重启。回到正式系统后用 `sudo daxctl list`、`numactl -H` 和 `journalctl -b -u z8-pmem-kmem` 核对 kmem，`sysctl kernel.numa_balancing` 应为 `2`。条带按 `findmnt -M /srv/pmem-model` 和 `journalctl -b -u z8-pmem-model` 核对。仓库已有的推理服务依赖 `/srv/pmem-model`。验证正常启动后，在正式系统执行 `sudo z8-recovery-backup --refresh-boot` 保存本次手工 `update-grub` 后的基线，再做 I4 常规备份。
+`Z8_MEMMAP_ON_MEMORY=1` 需要启动参数 `memory_hotplug.memmap_on_memory=on`。改为 `0` 时，从 `/etc/default/grub.d/60-z8-pmem.cfg` 删掉这个参数，保留 `memhp_default_state=offline`，再运行 `sudo update-grub`。
 
 ## 四卡 pinned DMA 验收
 

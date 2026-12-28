@@ -46,6 +46,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i2-remote                    Check active networking and local SSH/xrdp listeners
   i3-sunshine                  Set up Sunshine, which streams the desktop on the P1000 to Moonlight
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
+  i4-pmem                      Take over the PMem that T3 set up: model volume now, slow memory from the next boot on
   i4-status                    Collect pool, cold slices and boot journal, including failed units
   i4-cold-aging LOG_DIRECTORY  Test four empty cold disks with 72 GiB each and three overwrites
   i4-cold-interleaved LOG_DIRECTORY  Compare serial and 24-way overwrites of the same seeded windows, including reclaim
@@ -126,6 +127,36 @@ thermal_readings() {
     done < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
     (( !missing )) || echo 'Load the sensor driver with: sudo modprobe coretemp. Z8_THERMAL_GATE=off runs without the automatic stop.' >&2
     return "$missing"
+}
+
+# Mount the fsdax volume on the namespaces with UUIDs $1 and $2, now and at every boot.
+install_model_volume() {
+    sed -e "s/^Z8_PMEM_FS0=.*/Z8_PMEM_FS0=$1/" -e "s/^Z8_PMEM_FS1=.*/Z8_PMEM_FS1=$2/" \
+        host/pmem-model.env.example > "$HOME/z8-burnin/pmem-model.env"
+    sudo install -d -m 0755 /etc/z8-storage
+    sudo install -m 0600 "$HOME/z8-burnin/pmem-model.env" /etc/z8-storage/
+    sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-device-wait.sh /usr/local/sbin/
+    sudo install -m 0644 host/systemd/z8-pmem-model.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now z8-pmem-model.service
+}
+
+# Turn the devdax namespaces with UUIDs $1 and $2 into slow memory from the next boot on.
+install_slow_memory() {
+    grep -x CONFIG_MHP_MEMMAP_ON_MEMORY=y "/boot/config-$(uname -r)" ||
+        fail 'This kernel cannot keep the page descriptors of the slow memory on PMem.'
+    sed -e "s/^Z8_DAX0_UUID=.*/Z8_DAX0_UUID=$1/" -e "s/^Z8_DAX1_UUID=.*/Z8_DAX1_UUID=$2/" \
+        host/pmem-kmem.env.example > "$HOME/z8-burnin/pmem-kmem.env"
+    sudo install -d -m 0755 /etc/z8-storage /etc/default/grub.d
+    sudo install -m 0600 "$HOME/z8-burnin/pmem-kmem.env" /etc/z8-storage/
+    sudo install -m 0755 host/pmem-kmem.sh host/pmem-device-wait.sh /usr/local/sbin/
+    sudo install -m 0644 host/systemd/z8-pmem-kmem.service /etc/systemd/system/
+    sudo install -m 0644 host/90-z8-tiering.conf.example /etc/sysctl.d/90-z8-tiering.conf
+    sudo install -m 0644 host/60-z8-pmem.cfg.example /etc/default/grub.d/60-z8-pmem.cfg
+    sudo update-grub
+    sudo systemctl daemon-reload
+    # Not --now: the conversion needs the boot parameters above.
+    sudo systemctl enable z8-pmem-kmem.service
 }
 
 # Ventoy's second partition carries this label; the first one holds the ISO files.
@@ -705,36 +736,14 @@ EOF
             sudo sha256sum -c "$evidence/burnin.sha256"
             sudo rm -- "$volume/burnin.bin"
             sudo bash host/pmem-dax-stripe.sh unmount "${found[@]}"
-            # I4 reads this copy of the UUIDs again.
-            sed -e "s/^Z8_PMEM_FS0=.*/Z8_PMEM_FS0=${found[0]}/" -e "s/^Z8_PMEM_FS1=.*/Z8_PMEM_FS1=${found[1]}/" \
-                host/pmem-model.env.example > "$HOME/z8-burnin/pmem-model.env"
-            sudo install -d -m 0755 /etc/z8-storage
-            sudo install -m 0600 "$HOME/z8-burnin/pmem-model.env" /etc/z8-storage/
-            sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-device-wait.sh /usr/local/sbin/
-            sudo install -m 0644 host/systemd/z8-pmem-model.service /etc/systemd/system/
-            sudo systemctl daemon-reload
-            sudo systemctl enable --now z8-pmem-model.service
+            install_model_volume "${found[@]}"
             findmnt -M "$volume"
             ;;
         t3-kmem-setup)
             [[ -s "$evidence/burnin.sha256" ]] || fail 'Run t3-verify first; it needs the tier namespaces as devdax devices.'
             names=$(named_namespaces .uuid z8-tier0 z8-tier1)
             mapfile -t found <<< "$names"
-            grep -x CONFIG_MHP_MEMMAP_ON_MEMORY=y "/boot/config-$(uname -r)" ||
-                fail 'This kernel cannot keep the page descriptors of the slow memory on PMem.'
-            # I4 reads this copy of the UUIDs again.
-            sed -e "s/^Z8_DAX0_UUID=.*/Z8_DAX0_UUID=${found[0]}/" -e "s/^Z8_DAX1_UUID=.*/Z8_DAX1_UUID=${found[1]}/" \
-                host/pmem-kmem.env.example > "$HOME/z8-burnin/pmem-kmem.env"
-            sudo install -d -m 0755 /etc/z8-storage /etc/default/grub.d
-            sudo install -m 0600 "$HOME/z8-burnin/pmem-kmem.env" /etc/z8-storage/
-            sudo install -m 0755 host/pmem-kmem.sh host/pmem-device-wait.sh /usr/local/sbin/
-            sudo install -m 0644 host/systemd/z8-pmem-kmem.service /etc/systemd/system/
-            sudo install -m 0644 host/90-z8-tiering.conf.example /etc/sysctl.d/90-z8-tiering.conf
-            sudo install -m 0644 host/60-z8-pmem.cfg.example /etc/default/grub.d/60-z8-pmem.cfg
-            sudo update-grub
-            sudo systemctl daemon-reload
-            # Not --now: the conversion needs the boot parameters above.
-            sudo systemctl enable z8-pmem-kmem.service
+            install_slow_memory "${found[@]}"
             ;;
         t3-kmem)
             sudo bash host/pmem-numa-report.sh
@@ -1113,6 +1122,22 @@ EOF
             done
             kernel_events
             ;;
+        i4-pmem)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            [[ $(findmnt -nro FSTYPE -M / || true) == xfs ]] || fail 'Run this step in the installed system, started from the FIT.'
+            sudo apt-get update
+            sudo apt-get install -y ndctl daxctl jq dmsetup numactl xfsprogs
+            # The namespaces and the file system on them come from T3. Nothing here formats them.
+            names=$(named_namespaces .uuid z8-model0 z8-model1)
+            text=$(named_namespaces .uuid z8-tier0 z8-tier1)
+            mapfile -t found <<< "$names"
+            install_model_volume "${found[@]}"
+            findmnt -M "$volume"
+            df -h "$volume"
+            mapfile -t found <<< "$text"
+            install_slow_memory "${found[@]}"
+            echo 'Restart now: sudo reboot. Then run: bash host/run-step.sh t3-kmem'
+            ;;
         i4-status)
             sudo journalctl -b -o short-monotonic --no-pager -u z8-dmzoned -u z8-zpool \
                 -u z8-cold -u data-other.mount -u z8-buildbarn
@@ -1181,7 +1206,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
