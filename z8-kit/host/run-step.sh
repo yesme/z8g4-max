@@ -37,7 +37,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t5-cuda-build                Build the CUDA test utilities on the SanDisk system
   t5-gpu-burn [GPU-UUID,...]    Burn one or two V100s for 15 min, or four for 60 min; without UUIDs, all connected
   t5-pinned [NODE0,NODE1 GPU-UUID,...]   Run interleaved DDR4 H-to-D on four V100s, by default from nodes 0,1
-  i1-disks FIT_BY_ID NVME_BY_ID NVME_BY_ID [--imported]   Print the installer matching IDs
+  i1-prepare                   With the FIT and the Ventoy disk plugged in, write the filled autoinstall.yaml and this kit to Ventoy
+  i1-install                   In the Live session, run from Ventoy: install mdadm, check the imported file and release the installer
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
   i2-remote                    Check active networking and local SSH/xrdp listeners
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
@@ -400,11 +401,49 @@ check_disk_ids() {
     done
 }
 
+# "path<TAB>bytes<TAB>transport" of every disk that holds a medium.
+disks() {
+    lsblk -dbnro PATH,SIZE,TRAN,TYPE | awk '$NF == "disk" && $2 > 0 { print $1 "\t" $2 "\t" (NF == 4 ? $3 : "") }'
+}
+
+# The installer matches a disk by this udev property, and takes the first match without a word.
+disk_serial() {
+    udevadm info --query=property --property=ID_SERIAL --value --name="$1"
+}
+
+# The disk with serial $1, if there is exactly one.
+disk_by_serial() {
+    local path rest found=()
+    while IFS=$'\t' read -r path rest; do
+        [[ $(disk_serial "$path") != "$1" ]] || found+=("$path")
+    done < <(disks)
+    [[ ${#found[@]} == 1 ]] || fail "Expected one disk with the serial $1, found ${#found[@]}."
+    printf '%s\n' "${found[0]}"
+}
+
+# Prints FIT, P4618 half A and half B, one path per line. The FIT is the USB disk of 128 GB that is
+# neither the running system nor Ventoy, and the P4618 halves are the two NVMe disks of 3.2 TB.
+install_targets() {
+    local path size transport root ventoy=$1 fit=() nvme=()
+    root=$(lsblk -nrso PATH,TYPE "$(findmnt -nro SOURCE /)" | awk '$2 == "disk" { print $1 }')
+    [[ -n "$root" ]] || fail 'Cannot tell which disk holds the running system.'
+    while IFS=$'\t' read -r path size transport; do
+        if [[ "$path" == "$ventoy" ]] || grep -qxF -- "$path" <<< "$root"; then continue; fi
+        case "$transport" in
+            usb) (( size < 110000000000 || size > 135000000000 )) || fit+=("$path") ;;
+            nvme) (( size < 3000000000000 || size > 3400000000000 )) || nvme+=("$path") ;;
+        esac
+    done < <(disks)
+    [[ ${#fit[@]} == 1 ]] || fail "Expected one 128 GB USB disk besides this system and Ventoy, found ${#fit[@]}."
+    [[ ${#nvme[@]} == 2 ]] || fail "Expected the two 3.2 TB halves of the P4618, found ${#nvme[@]}."
+    printf '%s\n' "${fit[0]}" "${nvme[@]}"
+}
+
 run_step() {
     local disk id node nodes="${1:-}" size duration count mode pid runner guard samples result=0 missing=0 speed speeds=''
     local cpu_count node_mib
     local -a selected_nodes found packages
-    local version package
+    local version package ventoy data mount text hash
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
@@ -805,21 +844,82 @@ EOF
             numactl --interleave="$nodes" ./pinned-copy 512 300 h2d
             kernel_events
             ;;
-        i1-disks)
-            [[ $# == 3 || ( $# == 4 && $4 == --imported ) ]] ||
-                fail 'Supply the FIT and two P4618 whole-disk by-ids, optionally followed by --imported.'
-            check_disk_ids usb- "$1"
-            check_disk_ids nvme- "$2" "$3"
-            lsblk -d -o NAME,PATH,MODEL,SERIAL,SIZE,TRAN "$1" "$2" "$3"
-            for disk in "$1" "$2" "$3"; do
-                udevadm info --query=property --name="$disk" | grep '^ID_SERIAL='
-            done
-            if [[ $# == 4 ]]; then
-                sudo cmp -s "$HOME/autoinstall.yaml" /autoinstall.yaml || fail "Imported YAML does not match."
-                printf "Imported YAML matches\n"
-                sudo awk '/^  storage:/{show=1; print; next}
-                    show && /^  [^[:space:]#]/{exit} show' /autoinstall.yaml
+        i1-prepare)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            set +x
+            # Ventoy's second partition carries this label; the first one holds the ISO files.
+            found=()
+            mapfile -t found < <(lsblk -nro PKNAME,LABEL | awk '$2 == "VTOYEFI" { print "/dev/" $1 }')
+            [[ ${#found[@]} == 1 ]] || fail "Expected one Ventoy disk, found ${#found[@]}."
+            ventoy=${found[0]}
+            names=$(install_targets "$ventoy")
+            mapfile -t found <<< "$names"
+            data=$(lsblk -nro PATH,PARTN "$ventoy" | awk '$2 == 1 { print $1 }')
+            [[ -b "$data" ]] || fail "Cannot find the first partition of $ventoy."
+            mount=$(findmnt -nro TARGET --source "$data" | head -n 1 || true)
+            if [[ -z "$mount" ]]; then
+                mount=/mnt/z8-ventoy
+                sudo install -d "$mount"
+                sudo mount -o "uid=$(id -u),gid=$(id -g),umask=077" "$data" "$mount"
             fi
+            mount=$(printf '%b' "$mount")
+            # The new system starts with the login password of this one. Its hash stays out of the log.
+            hash=$(sudo getent shadow "$(id -un)" | cut -d: -f2)
+            [[ "$hash" == \$*\$*\$* ]] || fail "$(id -un) has no usable password hash on this system."
+            text=$(<host/root-storage.yaml.example)
+            text=${text//REPLACE_WITH_CRYPT_PASSWORD_HASH/"'$hash'"}
+            for id in FIT P4618_A P4618_B; do
+                size=$(disk_serial "${found[0]}")
+                [[ "$size" =~ ^[A-Za-z0-9._:+-]+$ ]] || fail "Unusable serial number on ${found[0]}: $size"
+                disk_by_serial "$size" > /dev/null
+                text=${text//REPLACE_${id}_ID_SERIAL/"$size"}
+                found=("${found[@]:1}")
+            done
+            [[ "$text" != *REPLACE_* ]] || fail 'The installer template has a field this step does not fill.'
+            mkdir -p -- "$mount/z8/z8-kit"
+            cp -r -- . "$mount/z8/z8-kit/"
+            printf '%s\n' "$text" > "$mount/z8/autoinstall.yaml"
+            sync
+            cmp -- "$mount/z8/autoinstall.yaml" <(printf '%s\n' "$text")
+            printf '\n[The installer will erase these three disks]\n'
+            mapfile -t found <<< "$names"
+            lsblk -o PATH,SIZE,TRAN,MODEL,SERIAL,FSTYPE,LABEL "${found[@]}"
+            printf '\nWritten: %s\n' "$mount/z8/autoinstall.yaml"
+            ls -- "$mount"/*.iso "$mount"/*/*.iso 2> /dev/null || true
+            ;;
+        i1-install)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            set +x
+            [[ $(findmnt -nro FSTYPE /) == overlay ]] || fail 'Run this in the Live session, not on an installed system.'
+            [[ -r ../autoinstall.yaml ]] || fail 'Run this from the z8/z8-kit directory on the Ventoy disk.'
+            names=$(sed -n 's/^ *match: {serial: "\(.*\)"}$/\1/p' ../autoinstall.yaml)
+            found=()
+            while read -r id; do
+                disk=$(disk_by_serial "$id")
+                found+=("$disk")
+            done <<< "$names"
+            [[ ${#found[@]} == 3 ]] || fail "Expected three disks in autoinstall.yaml, found ${#found[@]}."
+            sudo apt-get update
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mdadm
+            command -v mdadm mkfs.xfs
+            install -m 0600 ../autoinstall.yaml "$HOME/autoinstall.yaml"
+            printf '\nOpen Install Xubuntu > Automated with autoinstall file, select %s, press Import.\nWaiting for it.\n' "$HOME/autoinstall.yaml"
+            until [[ -e /autoinstall.yaml ]]; do sleep 1; done
+            sleep 2
+            sudo cmp -- "$HOME/autoinstall.yaml" /autoinstall.yaml || fail 'The imported file differs. Restart the Live session.'
+            printf '\n[These three disks will be erased]\n'
+            lsblk -o PATH,SIZE,TRAN,MODEL,SERIAL,FSTYPE,LABEL "${found[@]}"
+            # The table goes through the log pipe, the question straight to the terminal.
+            sleep 1
+            printf 'Type ERASE to let the installer go on: ' > /dev/tty
+            read -r id < /dev/tty
+            [[ "$id" == ERASE ]] || fail 'Nothing released. Run this step again to continue.'
+            # The desktop may have mounted an old file system of these disks.
+            while read -r mount; do
+                [[ -z "$mount" ]] || sudo umount -- "$(printf '%b' "$mount")"
+            done < <(lsblk -nro MOUNTPOINT "${found[@]}")
+            sudo touch /run/z8-storage-confirmed
+            printf 'Released. Confirm in the installer window.\n'
             ;;
         i1-boot)
             [[ -d /sys/firmware/efi ]] || fail "UEFI firmware path unavailable."
@@ -934,7 +1034,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-disks|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift

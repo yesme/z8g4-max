@@ -25,14 +25,15 @@ T5 通过后关机断电，断开 V100、七块 HC620 和 D4800X。保留 DDR4�
 
 ### I1.2 生成安装配置并核身份
 
-在 T4 记录 FIT 和 P4618 两个硬件端点的 **三个唯一 `ID_SERIAL`**。把三个占位路径换成已确认的整盘 by-id，在验机系统从 `z8-kit` 根执行下列命令。若只有一个 P4618 端点或共享上行低于 Gen3 x8，回到 [T4 链路检查](BURN-IN.md#p4618-链路与双控制器)。
+在 SanDisk 临时系统里插上三星 FIT 和 Ventoy 盘，从 `z8-kit` 根执行：
 
 ```bash
-bash host/run-step.sh i1-disks /dev/disk/by-id/usb-REPLACE_FIT \
-    /dev/disk/by-id/nvme-REPLACE_P4618_A /dev/disk/by-id/nvme-REPLACE_P4618_B
+bash host/run-step.sh i1-prepare
 ```
 
-在 Windows 打开三星 T3 上 Ventoy **存放 ISO 的大数据分区**，在根目录新建 `z8` 文件夹，把 [安装配置样例](root-storage.yaml.example) 复制为 `z8\autoinstall.yaml`。替换三个 `REPLACE_*_ID_SERIAL`，整串抄录且省略 `ID_SERIAL=` 前缀。用临时 Xubuntu 的 `openssl passwd -6` 交互生成密码哈希，将输出填入 `identity.password`。保存为无 BOM 的 UTF-8 文本，在 Windows 显示文件扩展名并确认文件名是 `autoinstall.yaml`。实填文件含密码哈希，保留在私有副本中。
+它自己认盘：FIT 是除当前系统盘和 Ventoy 盘以外唯一的 128 GB USB 盘，P4618 是两块 3.2 TB 的 NVMe。数目不对，或者序列号有重复，就停下，什么也不写。认出后按[安装配置样例](root-storage.yaml.example)填好三个 `ID_SERIAL` 和密码，存成 Ventoy 盘上的 `z8/autoinstall.yaml`，再把整个 `z8-kit` 复制到旁边。正式系统的登录密码沿用临时系统的，文件里只有它的哈希，这份文件不要外传。结尾列出安装时会清空的三块盘，核对型号和容量；FIT 里若有要留的文件，先拷走。
+
+安装器按 `ID_SERIAL` 整串比对，盘名变了也不会认错；有一块对不上就报错中止。用安装器自己的存储代码跑过这份配置：只写 FIT 和 P4618 的两半，缺一块即中止。 [按序列号匹配](https://github.com/canonical/subiquity/blob/ubuntu/resolute/subiquity/models/filesystem.py#L1753-L1763)
 
 `CIDATA` 是 cloud-init 通过卷标自动寻找 NoCloud 配置时用的名字。此处由桌面安装器显式读取 YAML，Ventoy 的大分区可以保留原卷标和文件系统，现有 ISO 与 Memtest 工具继续从原菜单启动。 [Ventoy 的分区布局](https://www.ventoy.net/en/doc_disk_layout.html) · [NoCloud 卷标](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html#source-2-drive-with-labeled-filesystem)
 
@@ -63,31 +64,19 @@ fi
 
 ### I1.3 在桌面安装器导入并确认写盘
 
-1. 进 **Try Xubuntu**，用 [有线优先的 Live 联网步骤](BURN-IN.md#首次-live-联网与临时验机系统)确认有线或 AX210 过渡联网。打开终端，更新 APT 列表并给当前 Live 会话补上 `mdadm`。安装器需要它创建 RAID0，目标系统也需要通过 APT 安装它以便下次开机组阵。样例选择标准 `xubuntu-desktop` 源，APT 找不到可用镜像时中止。 [镜像软件包清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Curtin 的存储依赖](https://github.com/canonical/curtin/blob/main/curtin/block/deps.py) · [安装源和 APT 配置](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#source)
+1. 进 **Try Xubuntu**，用 [有线优先的 Live 联网步骤](BURN-IN.md#首次-live-联网与临时验机系统)确认有线或 AX210 过渡联网。下一步会给当前 Live 会话补上 `mdadm`。安装器需要它创建 RAID0，目标系统也需要通过 APT 安装它以便下次开机组阵。样例选择标准 `xubuntu-desktop` 源，APT 找不到可用镜像时中止。 [镜像软件包清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Curtin 的存储依赖](https://github.com/canonical/curtin/blob/main/curtin/block/deps.py) · [安装源和 APT 配置](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#source)
+
+2. 按[挂载步骤](#挂载-ventoy-与保存-live-日志)打开 Ventoy 大数据分区，用实际的 `TARGET` 换掉下面的 `/mnt/ventoy`。这一步确认三块盘都在，装上 `mdadm`，把 YAML 复制到家目录，然后等你导入。
 
    ```bash
-   sudo apt update && sudo apt install mdadm
-   command -v mdadm && command -v mkfs.xfs
-   lsblk -o NAME,PATH,SIZE,MODEL,FSTYPE,LABEL,MOUNTPOINTS
-   ```
-
-2. 按[挂载步骤](#挂载-ventoy-与保存-live-日志)打开 Ventoy 大数据分区。用实际 `TARGET` 设置 `ventoy`，再把 YAML 复制到 Live 用户的家目录。
-
-   ```bash
-   ventoy=/mnt/ventoy
-   install -m 0600 "$ventoy/z8/autoinstall.yaml" "$HOME/autoinstall.yaml"
+   cd /mnt/ventoy/z8/z8-kit
+   bash host/run-step.sh i1-install
    ```
 
 3. 在桌面打开 **Install Xubuntu 26.04.1 LTS**。选择 **Type of installation → Automated with autoinstall file → Select file…**，选家目录里的 `autoinstall.yaml`，点 **Import**。安装器会把文件写入 Live 环境的 `/autoinstall.yaml` 并重启后端。样例的 `early-commands` 会在写盘前等待，导入页可能暂时一直转圈。此时 `Alt+Tab` 回到 Live 终端。 [桌面导入源码](https://github.com/canonical/ubuntu-desktop-provision/blob/ubuntu/26.04/apps/ubuntu_bootstrap/lib/services/autoinstall_service.dart) · [Subiquity 的 early-commands](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#early-commands)
 
-4. 再次按 T4 记录定位三个整盘 by-id，填入下列命令。脚本用 `cmp` 核对导入文件，只打印 `storage` 段和设备序列号。退出 Live 前可把该日志复制到 Ventoy 大数据分区。
-
-   ```bash
-   bash host/run-step.sh i1-disks /dev/disk/by-id/usb-REPLACE_FIT \
-       /dev/disk/by-id/nvme-REPLACE_P4618_A /dev/disk/by-id/nvme-REPLACE_P4618_B --imported
-   ```
-
-5. 看到 `Imported YAML matches`，三个 `ID_SERIAL` 与 T4 一致，根卷用两个 P4618 端点且 FIT 有 EFI、`/boot`、`Z8TOOLS`、`Z8RECOVERY` 四分区，才运行 `sudo touch /run/z8-storage-confirmed`。回到图形界面，在 **Ready to install** 再确认后点 **Install**。这会重建 FIT 和两个 P4618 端点的分区表。若导入报错或身份不一致，停在这一步检查。需要重新导入时先重启到新的 Live 会话，再从 I1.3 开始。这样会重新运行 early-commands 等待点。 [按序列号匹配磁盘](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#disk-selection-extensions) · [桌面安装器的最终确认](https://ubuntu.com/desktop/docs/en/latest/tutorial/install-ubuntu-desktop/#ready-to-install)
+4. 终端里的步骤看到导入的文件后，先核对它和准备好的那份逐字节一致，再列出将被清空的三块盘。核对型号和容量，输入 `ERASE` 才放行；输入别的就停下，可以重新执行。
+5. 回到图形界面，在 **Ready to install** 再确认后点 **Install**。这会重建 FIT 和两个 P4618 端点的分区表。需要重新导入时先重启到新的 Live 会话，再从 I1.3 开始，这样会重新经过放行前的等待点。 [按序列号匹配磁盘](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#disk-selection-extensions) · [桌面安装器的最终确认](https://ubuntu.com/desktop/docs/en/latest/tutorial/install-ubuntu-desktop/#ready-to-install)
 
 6. 安装配置设了 `shutdown: poweroff`。安装器完成并关机后拔下 **Ventoy**，FIT 留在原 USB 口。再开机进入装好的 Xubuntu Desktop。必要时从 F9 选择指向 FIT 的 UEFI 引导项。核当前有线连接。无线过渡时从 Xfce 网络图标重连，再执行 I1.4。
 
