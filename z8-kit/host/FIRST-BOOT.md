@@ -62,7 +62,7 @@
 
 ### I2 · 远程登录
 
-优先设板载有线开机联网，用对应 MAC 做 DHCP 保留；没有网线时暂用 AX210，并先加 [`iommu=pt`](INSTALL.md#关机或重启卡住)，验 SSH 公钥与 tmux，再装 Tailscale 供外出时连接。重启停在本机登录画面，从另一台机器确认可以 SSH。跑 `i2-xrdp`，再验通过 SSH 隧道访问 xrdp 的独立 Xfce 会话。完成后记录实际主机地址与客户端 Host 项。 [SSH、Tailscale 与 xrdp](../remote/README.md)
+优先设板载有线开机联网，用对应 MAC 做 DHCP 保留；没有网线时暂用 AX210，并先加 [`iommu=pt`](INSTALL.md#关机或重启卡住)，验 SSH 公钥与 tmux，再装 Tailscale 供外出时连接。重启停在本机登录画面，从另一台机器确认可以 SSH。跑 `i2-xrdp`，再从另一台机器用 RDP 客户端登录独立的 Xfce 会话。完成后记录实际主机地址与客户端 Host 项。 [SSH、Tailscale 与 xrdp](../remote/README.md)
 
 ### I3 · 驱动、串流与 V100 复测
 

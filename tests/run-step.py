@@ -259,23 +259,21 @@ esac
     (fake_bin / "udevadm").unlink()
     (fake_bin / "findmnt").unlink()
 
-    # The remote desktop listens on this machine only, and its session stays off the local desktop's bus.
+    # The remote desktop's session stays off the local desktop's bus.
     remote, xrdp = root / "kit/remote", root / "etc/xrdp"
     shutil.copytree(script.parents[1] / "remote", remote)
     xrdp.mkdir()
-    (xrdp / "xrdp.ini").write_text("[Globals]\n;   port=3389\nport=3389\n[Xvnc]\nport=-1\n")
     (xrdp / "startwm.sh").write_text(". ~/.profile\ntest -x /etc/X11/Xsession && exec /etc/X11/Xsession\nexec /bin/sh /etc/X11/Xsession\n")
     stub(fake_bin / "ss", "echo listening")
     for _ in range(2):
         result = run("i2-xrdp", target=fixture)
         assert result.returncode == 0 and "listening" in result.stdout, result.stdout + result.stderr
-        assert (xrdp / "xrdp.ini").read_text() == "[Globals]\n;   port=3389\nport=tcp://127.0.0.1:3389\n[Xvnc]\nport=-1\n"
         assert (xrdp / "startwm.sh").read_text().splitlines()[1:3] == [
             "unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR", "test -x /etc/X11/Xsession && exec /etc/X11/Xsession"]
         assert (root / ".xsession").stat().st_mode & 0o777 == 0o700
-    (xrdp / "xrdp.ini").write_text("[Globals]\nport=3390\n")
+    (xrdp / "startwm.sh").write_text("exec startxfce4\n")
     result = run("i2-xrdp", target=fixture)
-    assert result.returncode == 2 and "another port line" in result.stdout, result.stdout
+    assert result.returncode == 2 and "startwm.sh has changed" in result.stdout, result.stdout
 
     # Sunshine gets the verified package and sees the P1000 alone.
     unit = "app-dev.lizardbyte.app.Sunshine.service"
