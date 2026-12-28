@@ -23,6 +23,8 @@ bash host/run-step.sh i4-disks
 
 中途失败可以直接重跑，它会从头再格式化。整套建完后（有了 `/etc/z8-storage/cold-layout.json`）它拒绝再跑，不会误删。重装系统而盘上布局还在时不要跑它，恢复三份清单后走[安装启动单元](#安装启动单元)。
 
+**已知内核问题。** 7.0.0-60 之前的内核，每组 dm-zoned 空闲时有一个回收线程 `dmz_rwq_hc620-N` 找不到可回收的区又立刻重试，占满一个 CPU 线程，七组就是七个。它不读写盘，不影响数据。`uname -r` 低于 `7.0.0-60` 时在 `top` 里看到它属正常，Ubuntu 推送新内核后按[常规步骤](../host/INSTALL.md#固定-ga-轨道并试启新内核)升级即可。 [Ubuntu CVE-2026-143018](https://ubuntu.com/security/CVE-2026-143018) · [7.0 回收循环](https://github.com/torvalds/linux/blob/v7.0/drivers/md/dm-zoned-reclaim.c#L498-L548)
+
 Xubuntu 26.04.1 使用 Linux 7.0 GA。保留内核选定的磁盘调度器，zone write plugging 在块层负责顺序区写入顺序。Ubuntu 的 `dm-zoned-tools` 是 2.2.2 系列，OpenZFS 是 2.4.1 系列。记录当前 ABI。七块 HC620 是 SATA 512e、`host-managed`，一个区 256 MiB。`blkzone` 在 `util-linux-extra` 包里。[官方镜像清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Linux 顺序区写入](https://zonedstorage.io/docs/linux/sched)
 
 ARC 下限 1 GiB、上限 4 GiB，留约 188 GiB 标称 DDR4 给其他服务。池只承载归档，元数据和小块在 Optane special 上，未命中的代价低。内核使用默认 dirty data 上限、5 秒 TXG 和 `zfs_arc_shrinker_limit=0`。I7 记录每路 DDR4 Normal 水位、ARC 和 I/O。 [OpenZFS 2.4 参数](https://openzfs.github.io/openzfs-docs/man/v2.4/4/zfs.4.html)
