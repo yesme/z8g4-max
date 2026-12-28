@@ -21,6 +21,8 @@ bash host/run-step.sh i4-disks
 
 它装好工具，自己找出 D4800X 和七块 HC620，按 SATA 口配对，然后列出将要清空的八块盘。对照 T4 记录的序列号，无误再输入 `ERASE`；输别的就退出，什么都不改。确认后它依次做第 2–4 节的事：D4800X 九分区、七组 dm-zoned、三盘 RAIDZ1、32 个空冷分片、开机自动挂载和每月 scrub。`exit 0` 后重启，再跑 `bash host/run-step.sh i4-status` 确认都自己起来了。
 
+**本机 2026-12-29 完成，重启后 `i4-status` 为 `exit 0`。** 开机第 22 秒开始组装，盘已全部就绪；第 31 秒七组映射齐，第 32 秒 `/data/other` 挂上，第 34 秒 32 个空冷分片建好。池为 ONLINE，读写和校验错误都是 0。
+
 中途失败可以直接重跑，它会从头再格式化。整套建完后（有了 `/etc/z8-storage/cold-layout.json`）它拒绝再跑，不会误删。重装系统而盘上布局还在时不要跑它，恢复三份清单后走[安装启动单元](#安装启动单元)。
 
 **已知内核问题。** 7.0.0-60 之前的内核，每组 dm-zoned 空闲时有一个回收线程 `dmz_rwq_hc620-N` 找不到可回收的区又立刻重试，占满一个 CPU 线程，七组就是七个。它不读写盘，不影响数据。`uname -r` 低于 `7.0.0-60` 时在 `top` 里看到它属正常，Ubuntu 推送新内核后按[常规步骤](../host/INSTALL.md#固定-ga-轨道并试启新内核)升级即可。 [Ubuntu CVE-2026-143018](https://ubuntu.com/security/CVE-2026-143018) · [7.0 回收循环](https://github.com/torvalds/linux/blob/v7.0/drivers/md/dm-zoned-reclaim.c#L498-L548)
