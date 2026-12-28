@@ -6,7 +6,7 @@
 
 - **三星 Portable SSD T3 250 GB（Ventoy）**。现有多系统安装与救援盘。Ventoy 至少为 1.1.18，保留原分区和镜像。用原装的 USB 3.1 Gen2 线直接接主板背面的 USB 口；本机实测换用其他线时出现过 `Boot Device Not Found` 和 Live 启动卡在动画的情况，换回原装线后正常。F9 启动它后，T1 选 Xubuntu 26.04.1 Desktop ISO，T2/T3 选里面的 Memtest86+。I1 复用同一份 ISO，从 Ventoy 大数据分区读取 `z8/autoinstall.yaml`，之后还用它做救援。提前把仓库副本也存到该分区。 [准备安装配置](INSTALL.md#i12-生成安装配置并核身份)
 - **SanDisk Ultra Fit CZ430 128 GB，可清空**。T1 把原来的安装介质改为可启动的临时 Xubuntu 系统，T1–T5 从它启动并保留工具、驱动和日志。I1 前拔下，保留验机系统和记录。
-- **128 GB Samsung FIT**。T4 插入一次，抄 `ID_SERIAL`。I1 才分区。FIT 存 EFI、`/boot`、救援工具和元信息备份，根 `/` 在 P4618 RAID0。 [FIT 分区及救援](FIT-RECOVERY.md)
+- **128 GB Samsung FIT**。I1 才接入和分区。FIT 存 EFI、`/boot`、救援工具和元信息备份，根 `/` 在 P4618 RAID0。 [FIT 分区及救援](FIT-RECOVERY.md)
 - **BC711**。留作备用。
 - **现场准备**。键盘接主机，显示器接 P1000，优先备好网线；用 AX210 过渡时接两根天线并备好 Wi-Fi 凭据。给容量相同的两只 U 盘贴上「SanDisk 验机」和「Samsung 引导」，给 HC620 数据线标 SATA0–6，给四根算力坞链路标槽号和分支。换盘、DIMM 或 PCIe 线前，先结束当前测试并正常关机，再切断相关设备的交流电。
 - **记录位置**。采集到 SanDisk 临时系统的 `~/z8-burnin`，包括 PMem UUID、两份 PMem env、磁盘序列号和测试日志。T5 结束后将 SanDisk 拔下留存。命令中的 `host/…`、`storage/…` 都相对于仓库的 `z8-kit`。记下每轮实际的启动介质、`uname -r` 和 BIOS 版本。
@@ -43,20 +43,21 @@
 1. 断电装槽 1 的 P4618 和槽 4 的 D4800X，槽 5 留空，从 SanDisk 上的临时系统启动。执行 `t4-nvme`，验 P4618 的 Gen3 x8 上行、两个 Gen3 x4 下行，且两个独立的约 3.2 TB NVMe 端点都在，D4800X 为 Gen3 x4。逐端点做固件盘点、SMART 和只读负载。 [P4618 链路](BURN-IN.md#p4618-链路与双控制器) · [NVMe 与 SATA 检查](BURN-IN.md#nvme-健康与-sata-枚举)
 2. 按 **1 → 4 → 7** 块 HC620 分批冷启。SATA0–3（冷库）接原生位，SATA4–6（ZFS）接双光驱位三盘笼，SATA7 接薄光驱。每种配置按 BIOS 手册冷启，核盘和链路。保存 SATA0–6 对应的序列号及 ATA 整盘 by-id，逐盘确认 SATA、512e、`host-managed` 和 zone 类型。 [SATA 接线与起转](BIOS.md#先确认系统认盘)
 3. 七盘全部稳定后，各发一次 SMART Extended。七块盘各自扫描，保持供电、通风和禁止自动休眠，等最后完成的盘。核每盘最新自检均为 `Completed without error`。此时仍在验裸盘。D4800X 分区、dm-zoned 初始化、建池和 scrub 全在 I4。 [七盘慢扫命令](BURN-IN.md#七块-hc620-并行慢扫)
-4. 保存无坞主机清单和日志。先关机插入 FIT，再从 F9 启动 SanDisk 上的临时系统，抄 **FIT、两个 P4618 端点**的三个唯一 `ID_SERIAL`，抄 D4800X 的整盘 NVMe by-id。按 I1.2 填好 `autoinstall.yaml`，放到 Ventoy 大数据分区的 `z8/`。关机拔下 FIT，后续验机仍从 SanDisk 启动。主机和七盘完成验收后才接坞。 [主机基线](BURN-IN.md#主机基线) · [读取 ID_SERIAL](INSTALL.md#i12-生成安装配置并核身份)
+4. 保存无坞主机清单和日志。抄 D4800X 的整盘 NVMe by-id。主机和七盘完成验收后才接坞。 [主机基线](BURN-IN.md#主机基线)
 
 ## 2. T5 验算力坞
 
 1. 保持坞断开，复核 T1 已在临时 Xubuntu 装好的 R580 和 P1000 枚举，并在 SanDisk 上[准备 CUDA 验机工具](INSTALL.md#算力坞验收)。按 [R580 包与安装模拟](INSTALL.md#安装并锁定-nvidia-显卡驱动) 操作。关机断电，按 [槽位表](BIOS.md#板上槽位) 接槽 2/3 的 x8/x8 直通板。按底板供电方式确认坞的端点、电源和冷却能在主机 POST 时就绪，核四套水路和泵。若坞为独立手动供电，第一轮上机前核供应商启停顺序并记录。
 2. 四卡一次接齐，先核四张都在、各为 x8、两两为 NVLink，再拷机。有问题时按 **单卡 → 每槽两卡** 拆开查，单卡、同槽双卡各跑 15 分钟 GPU Burn。每轮保存 GPU UUID、BDF、NUMA 归属和负载下 PCIe 速率/宽度。四卡再测六对 NVLink P2P、NCCL、四卡 1 小时 GPU Burn 和交错 DDR4 的 pinned H→D。检查新增 Xid、AER、ECC，并与 T4 比对存储枚举。 [T5 拷机](BURN-IN.md#t5-算力坞-v100-与-pcie-拷机) · [CUDA/NCCL](INSTALL.md#算力坞验收) · [pinned DMA](PMEM.md#四卡-pinned-dma-验收)
-3. 把保存在其他目录的验机记录一起收进 SanDisk 的 `~/z8-burnin`，确认日志、磁盘清单及两份 PMem env 都可读。正常关机，拔下并留存 SanDisk，I1 安装期间用不到它。
+3. 插上 FIT 和 Ventoy 盘，执行 `bash host/run-step.sh i1-prepare`，把填好的安装配置和 `z8-kit` 存进 Ventoy 盘。 [I1.2](INSTALL.md#i12-生成安装配置并核身份)
+4. 把保存在其他目录的验机记录一起收进 SanDisk 的 `~/z8-burnin`，确认日志、磁盘清单及两份 PMem env 都可读。正常关机，拔下并留存 SanDisk，I1 安装期间用不到它。
 
 ## 3. I1–I7 正式安装与上线
 
 ### I1 · 正式系统
 
 1. T5 已关机并拔下 SanDisk，此时切断交流电。**断开四张 V100、七块 HC620 和 D4800X**。保留 P4618、P1000、DDR4 与 PMem；仅无线过渡时保留 AX210。USB 只接三星 T3（Ventoy）和三星 FIT。
-2. **F9 → Ventoy UEFI → Xubuntu Desktop → Try Xubuntu**。接板载有线，或用 AX210 过渡联网，在 Live 安装 `mdadm`，打开桌面安装器并导入 `z8/autoinstall.yaml` 的本地副本。核本次识别到的三个 `ID_SERIAL`，放行等待点，再在 GUI 确认写盘。安装器在 FIT 上创建 EFI 和 `/boot`，并在 P4618 上建 RAID0/XFS 根。
+2. **F9 → Ventoy UEFI → Xubuntu Desktop → Try Xubuntu**。接板载有线，或用 AX210 过渡联网，从 Ventoy 盘上的 `z8/z8-kit` 执行 `i1-install`，打开桌面安装器导入 `autoinstall.yaml`。核对列出的三块盘后输入 `ERASE` 放行，再在 GUI 确认写盘。安装器在 FIT 上创建 EFI 和 `/boot`，并在 P4618 上建 RAID0/XFS 根。
 3. 安装器完成并关机后拔掉 **Ventoy**，从 FIT 启动正式 Xubuntu Desktop。核 `/`、`/boot`、`/boot/efi` 的来源，定稿 fstab、Dracut 和 GRUB。T1 装在 SanDisk 上的功耗上限不会带过来，加任何全核负载之前先在正式系统[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。再做 FIT 冷启和只读救援演练。准备 [FIT 救援入口](FIT-RECOVERY.md#i1-备好本机救援入口)并运行首份 `sudo z8-recovery-backup --refresh-boot`，然后[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I1 详细命令](INSTALL.md#i1-安装-xubuntu-26041)
 
 ### I2 · 远程登录

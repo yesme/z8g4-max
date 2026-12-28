@@ -116,7 +116,101 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
                        .replace("/etc/z8-cpu-power.env", f"{root}/etc/z8-cpu-power.env")
                        .replace("/etc/systemd/system/", f"{root}/etc/systemd/system/")
                        .replace("/usr/local/libexec/", f"{root}/libexec/")
+                       .replace(" /autoinstall.yaml", f" {root}/imported.yaml")
+                       .replace("/run/z8-storage-confirmed", f"{root}/released")
                        .replace("/dev/tty", f"{root}/tty").replace("/usr/bin/fio", f"{fake_bin}/fio"))
+    # The installer's file names the FIT and both P4618 halves, never the running system or Ventoy, which
+    # are USB disks as well. The last column is what udev reports as ID_SERIAL.
+    normal_disks = [("/dev/sda", 123010547712, "usb", "SanDisk_Ultra_Fit_1-0:0"), ("/dev/sdb", 250059350016, "usb", "Samsung_Portable_SSD_T3_2-0:0"),
+                    ("/dev/sdc", 128320801792, "usb", "Samsung_Flash_Drive_FIT_3-0:0"), ("/dev/sdd", 0, "usb", "Card_Reader_4-0:0"),
+                    ("/dev/sde", 14000519643136, "sata", "HC620_5"), ("/dev/pmem0", 277025390592, "", ""),
+                    ("/dev/nvme0n1", 3200631791616, "nvme", "INTEL_P4618_6-1_1"), ("/dev/nvme1n1", 1500301910016, "nvme", "INTEL_D4800X_7_1"),
+                    ("/dev/nvme2n1", 3200631791616, "nvme", "INTEL_P4618_6-2_1")]
+
+    def attach(disks):
+        (root / "disks").write_text("".join(f"{path} {size} {transport} disk\n" for path, size, transport, _ in disks))
+        (root / "serials").write_text("".join(f"{path} {serial}\n" for path, _, _, serial in disks))
+
+    ventoy = root / "ventoy disk"
+    ventoy.mkdir()
+    (root / "dev/sdb1").touch()
+    stub(fake_bin / "lsblk", f"""
+case "$*" in
+    '-nro PKNAME,LABEL') printf ' \\n \\nsda \\nsda root\\nsdb Ventoy\\nsdb VTOYEFI\\nsdc OLD\\n' ;;
+    '-dbnro PATH,SIZE,TRAN,TYPE') cat "$Z8_FIXTURE/disks" ;;
+    '-nrso PATH,TYPE /dev/sda2') printf '/dev/sda2 part\\n/dev/sda disk\\n' ;;
+    '-nro PATH,PARTN /dev/sdb') printf '/dev/sdb \\n{root}/dev/sdb1 1\\n/dev/sdb2 2\\n' ;;
+    '-nro MOUNTPOINT '*) printf '\\n/media/old\\\\x20disk\\n' ;;
+    *) printf 'TABLE %s\\n' "$*" ;;
+esac
+""")
+    stub(fake_bin / "findmnt", f"""
+case "$*" in
+    '-nro SOURCE /') echo /dev/sda2 ;;
+    '-nro FSTYPE /') cat "$Z8_FIXTURE/root-type" ;;
+    '-nro TARGET --source {root}/dev/sdb1') printf '%s\\n' '{root}/ventoy\\x20disk' ;;
+    *) exit 1 ;;
+esac
+""")
+    stub(fake_bin / "udevadm", 'awk -v path="${!##--name=}" \'$1 == path { print $2 }\' "$Z8_FIXTURE/serials"')
+    stub(fake_bin / "getent", '[[ "$1" == shadow ]]; echo "$2:$(cat "$Z8_FIXTURE/hash"):20000:0:99999:7:::"')
+    stub(fake_bin / "umount", 'printf "%s\\n" "$*" >> "$Z8_FIXTURE/umount.log"')
+    stub(fake_bin / "apt-get", 'echo "apt-get $*"')
+    stub(fake_bin / "mdadm", ":")
+    stub(fake_bin / "mkfs.xfs", ":")
+    template = script.with_name("root-storage.yaml.example")
+    (fixture_host / template.name).write_text(template.read_text())
+    (root / "root-type").write_text("ext4\n")
+    (root / "hash").write_text("$y$j9T$salt/.$hash&\\1")
+    filled = ventoy / "z8/autoinstall.yaml"
+    fit, halves = normal_disks[2], [normal_disks[6], normal_disks[8]]
+    second_stick = ("/dev/sdf", 128035676160, "usb", "Another_Stick_8-0:0")
+    twin = (*halves[1][:3], halves[0][3])
+    for disks, reason in (([d for d in normal_disks if d != fit], "found 0"), ([*normal_disks, second_stick], "found 2"),
+                          ([d for d in normal_disks if d != halves[0]], "halves of the P4618, found 1"),
+                          ([twin if d == halves[1] else d for d in normal_disks], "Expected one disk with the serial INTEL_P4618_6-1_1, found 2")):
+        attach(disks)
+        result = run("i1-prepare", target=fixture)
+        assert result.returncode == 2 and reason in result.stdout and not filled.exists(), result.stdout
+    attach(normal_disks)
+    result = run("i1-prepare", target=fixture)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = template.read_text().replace("REPLACE_WITH_CRYPT_PASSWORD_HASH", "'$y$j9T$salt/.$hash&\\1'")
+    for name, disk in (("FIT", fit), ("P4618_A", halves[0]), ("P4618_B", halves[1])):
+        expected = expected.replace(f"REPLACE_{name}_ID_SERIAL", disk[3])
+    assert filled.read_text() == expected and "REPLACE" not in expected
+    assert "TABLE -o PATH,SIZE,TRAN,MODEL,SERIAL,FSTYPE,LABEL /dev/sdc /dev/nvme0n1 /dev/nvme2n1\n" in result.stdout, result.stdout
+    assert "salt" not in result.stdout + "".join(log.read_text() for log in logs.glob("i1-prepare-*"))
+
+    # The Live session runs the copy on Ventoy. Only the typed word releases the installer, and only for
+    # the file that step wrote.
+    live = ventoy / "z8/z8-kit/host" / script.name
+    released, typed = root / "released", root / "tty"
+    result = run("i1-install", target=live)
+    assert result.returncode == 2 and "in the Live session" in result.stdout, result.stdout
+    # A terminal answers after the question; the stand-in is a plain file, which the question overwrites.
+    question = "Type ERASE to let the installer go on: "
+    live.write_text(live.read_text().replace(f"{question}' > {typed}", f"{question}'"))
+    (root / "root-type").write_text("overlay\n")
+    for imported, word, reason in ((expected + "\n", "ERASE\n", "The imported file differs"), (expected, "y\n", "Nothing released")):
+        (root / "imported.yaml").write_text(imported)
+        typed.write_text(word)
+        result = run("i1-install", target=live)
+        assert result.returncode == 2 and reason in result.stdout and not released.exists(), result.stdout
+    typed.write_text("ERASE\n")
+    attach([d for d in normal_disks if d != halves[1]])
+    result = run("i1-install", target=live)
+    assert result.returncode == 2 and "found 0" in result.stdout and not released.exists(), result.stdout
+    # Device names may change between the two systems.
+    attach([(halves[1][0], *halves[0][1:]), (halves[0][0], *halves[1][1:]), fit, normal_disks[1]])
+    result = run("i1-install", target=live)
+    assert result.returncode == 0 and released.exists(), result.stdout + result.stderr
+    assert "/dev/sdc /dev/nvme2n1 /dev/nvme0n1\n" in result.stdout, result.stdout
+    assert (root / "umount.log").read_text() == "-- /media/old disk\n"
+    assert (root / "autoinstall.yaml").stat().st_mode & 0o777 == 0o600
+    (fake_bin / "udevadm").unlink()
+    (fake_bin / "findmnt").unlink()
+
     # The boot drive on USB stays out of the NVMe test.
     disks = ["/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme2n1"]
     listed = "\\n".join(f"{disk} disk" for disk in ("/dev/sda", *disks))
