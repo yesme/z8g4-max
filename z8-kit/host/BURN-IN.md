@@ -384,34 +384,20 @@ bash host/run-step.sh t4-inventory
 ## T5. 算力坞 V100 与 PCIe 拷机
 
 - T4 通过后，先在临时系统复核 T1 已装的 R580 和 P1000；T1 没装的按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 补装。关机断电接坞。四卡可以一次接齐，先查连接再拷机；有卡认不出或报错时，再按单卡、每槽两卡逐级拆开查。脚本自己找出已接的 V100，保存压测前后的 ECC、温度、功耗、退休页和 PCIe 查询结果。提前在临时系统按 [CUDA 工具构建步骤](INSTALL.md#算力坞验收)准备 GPU Burn、P2P、NCCL 和 pinned DMA。每一轮都执行同一条 `bash host/run-step.sh t5-gpu-burn`，它压测当时接着的全部 V100：一张或两张各 15 分钟，四张 60 分钟。只压其中几张时，在后面加逗号分隔的 UUID。脚本记录前后的 ECC、温度、功耗和链路，结尾每张 V100 一行：所属 NUMA 节点、链路、GPU 和 HBM 的峰值温度、峰值功耗、不可纠正 ECC 错误数，链路应为 `Gen3 x8`；下面是这张卡到 CPU 各级端口的错误标志。GPU Burn 自己发现坏卡时仍以 0 退出，脚本改看它结尾的清单，有一张不是 `OK` 就报失败。**负载另有强制时限**：GPU Burn 靠自己的主进程计时，主进程死掉或终端卡住时，各卡会一直满载；脚本另起一个进程看着，主进程一死就结束负载，最迟在规定时长后 120 秒强制结束，并报失败。它运行中显示的 `temps` 混有 P1000 的读数，温度以 `nvidia-smi` 为准。机旁继续看泵、VRM/HBM 与接头热浸。GPU Burn 开跑就是满载，`-m` 只调显存占用，没有降载档，所以先跑负载较轻的 [`i3-cuda`](INSTALL.md#算力坞验收)，再拷机。开跑的头两分钟另开终端运行 `watch nvidia-smi`，温度一直上升不收敛就按 Ctrl+C，先查泵、水路里的气和冷头贴合。 [GPU Burn](https://github.com/wilicc/gpu-burn)
-- 正常关机再换线。每次检查新增 Xid、AER、GPU ECC、PCIe 降宽，对照无坞基线核存储设备枚举。四卡通过后执行 [P2P/NCCL](INSTALL.md#算力坞验收)，再按 [pinned DMA 命令](PMEM.md#四卡-pinned-dma-验收) 验证双路 DDR4 交错下四卡能同时传输。然后做 1017 冒烟。
+- 正常关机再换线。每次检查新增 Xid、AER、GPU ECC、PCIe 降宽，对照无坞基线核存储设备枚举。四卡通过后执行 [P2P/NCCL](INSTALL.md#算力坞验收)，再按 [pinned DMA 命令](PMEM.md#四卡-pinned-dma-验收) 验证双路 DDR4 交错下四卡能同时传输。
 
 **本机 2026-12-26 四卡一次接齐，连接检查通过。** R580 是 580.196.07。四张 V100-SXM2-16GB 都是 PCIe x8，槽 2、槽 3 各两张，两两之间都是 `NV2`。`i3-cuda` 为 `exit 0`；照片里拍到的是最后一对，16 MiB all-reduce 为 35.7 GB/s，错误数 0。待机 23–26 °C、38–40 W。
 
-### T5 末的 1017 推理冒烟
+**同日四卡 60 分钟 GPU Burn 通过。** `exit 0`，四张都判 `OK`，不可纠正 ECC 错误 0，负载下链路一直是 Gen3 x8。结尾查内核日志时等 sudo 密码超时，这一轮没有取到 Xid 记录；同一次开机内，之后 `t5-pinned` 结尾会从头再查一遍。
 
-在 T5 开始时即可准备权重，约 232 GiB，下载时间单独安排。用临时 Xubuntu 的用户运行。编译和日志放 SanDisk 上的临时 Xubuntu，先用 `df -h / /var/lib` 核对剩余空间，再装 Docker 和下载 CUDA 构建镜像。模型权重直接写 T3 的正式模型卷。以下从 `z8-kit` 根目录执行；T3 已启用模型单元时用 `findmnt` 核验。若临时系统还未挂好模型卷，先执行 `sudo systemctl start z8-pmem-model.service`。
+| V100 | NUMA 节点 | GPU 峰值 | HBM 峰值 | 峰值功耗 |
+|---|---:|---:|---:|---:|
+| `2d:00.0` | 0 | 58 °C | 67 °C | 314 W |
+| `2e:00.0` | 0 | 54 °C | 66 °C | 317 W |
+| `8d:00.0` | 1 | 58 °C | 70 °C | 333 W |
+| `8e:00.0` | 1 | 65 °C | 78 °C | 339 W |
 
-```bash
-kit=$(realpath .)
-sudo apt install docker.io git libgomp1 libssl3t64 numactl pipx
-sudo systemctl enable --now docker.service
-export PATH="$HOME/.local/bin:$PATH"
-pipx install huggingface_hub
-if findmnt -rn -M /srv/pmem-model -t xfs -O dax=always; then
-    mkdir -p "$HOME/z8-smoke" && cd "$HOME/z8-smoke"
-else
-    printf 'Mount the PMem model volume before continuing.\n' >&2
-fi
-```
-
-复制 [llama.cpp 主服务](../inference/README.md#llamacpp-v100-主服务) 中的编译、下载和启动命令，先完成下载，四卡硬件测试通过后再启动模型。`CUDA_VISIBLE_DEVICES` 和 `Z8_DRAM_INTERLEAVE` 用 T5、T3 记录的实值。用 `xfs_io -r -c 'fiemap -v' "$DS41_GGUF"` 记录首分片的 extent。另开终端执行下列命令，从仓库 `z8-kit` 根运行。若已切到 Xolotl，用 `--base http://127.0.0.1:8150/v1 --reasoning-effort none` 替换 `--usage`，以 Xolotl 服务日志记录生成速度。`--prompt-file` 可省略，冒烟用探针自带的短提示即可。
-
-```bash
-bash host/run-step.sh i6-probe --usage --repeats 1 --tools
-```
-
-先用 128K 单槽、f16 GPU KV 和 36 GiB GPU 专家缓存起服务，专家读进主机内存，加载为分钟级。显存不足时按[上下文降档](../inference/README.md#上下文降档与验收)操作并记录生效档。记录各卡显存、DDR4 页位置、首次填充、生成速度和工具往返；20 轮真实工具闭环在 I6 完成。工具往返成功且生成达到 5 tok/s 时通过推理冒烟。2–5 tok/s 可继续，I6 给一天处理该差距。两种引擎均无法加载或降档后仍低于 2 tok/s 时，在验机窗口内决定算力坞的去留。
+**`8e:00.0` 比其余三张热，留意但不调整。** 它的 GPU 高 7–11 °C，HBM 高 8–12 °C。NVIDIA 给 V100 PCIe 版的最高工作温度是 GPU 83 °C、HBM 85 °C，本机 SXM2 模组的上限以拷机日志里 `nvidia-smi` 的 `Max Operating Temp` 为准。按这组数，HBM 在冬季室温下余 7 °C。I1 前断开坞时顺手查这张卡的水路：水泵转没转、管子有没有折、冷排风扇转没转、有没有气泡。I3 复接后再拷一次，HBM 到 82 °C 就先处理散热，再长时间使用。 [V100 温度上限](https://bargainhardware.co.uk/media/quick-specs/gpu/Nvidia-Tesla-V100-Specifications.pdf)
 
 ## I7. 正式安装后的整机混合负载
 

@@ -6,7 +6,7 @@ I6 先启 **llama.cpp v1.0.0**。它用一套 ISTA 1017 权重提供 OpenAI 兼�
 
 ## 先挂 PMem，再准备文件
 
-先启 [PMem 模型卷](../host/PMEM.md#i4-在正式系统复用-pmem)。确认 XFS 的 DAX 挂载和 T3 建立的权重目录。T5 用临时系统用户下载；I6 以 `jackywang` 复用已下载文件，若数字 UID/GID 不同先在正式系统对该目录执行一次 `chown -R`。所有权重和 tokenizer 写到该卷。先下载约 232 GiB 的 ISTA IQ2_XXS + IQ4_NL Engram，一份供 llama.cpp 和 Xolotl 共用。 [ISTA 模型文件](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)
+先启 [PMem 模型卷](../host/PMEM.md#i4-在正式系统复用-pmem)。确认 XFS 的 DAX 挂载和 T3 建立的权重目录。目录是 T3 用临时系统的用户建的，若数字 UID/GID 与正式系统的 `jackywang` 不同，先对它执行一次 `chown -R`。所有权重和 tokenizer 写到该卷。先下载约 232 GiB 的 ISTA IQ2_XXS + IQ4_NL Engram，一份供 llama.cpp 和 Xolotl 共用。 [ISTA 模型文件](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)
 
 ```bash
 (
@@ -20,7 +20,7 @@ I6 先启 **llama.cpp v1.0.0**。它用一套 ISTA 1017 权重提供 OpenAI 兼�
 
 ## llama.cpp v1.0.0 主服务
 
-在 `z8-kit` 根目录设置 `kit=$(pwd -P)`。正式系统从 `/srv/work/jackywang` 执行，T5 用 SanDisk 上的临时系统，从 `$HOME/z8-smoke` 执行。以下编译和下载命令在选定的工作目录运行。CUDA 容器用于编译，不需要访问 GPU。先取 CUDA runtime 库，两种引擎共享，R580 的设备驱动库由宿主提供。 [llama.cpp CUDA 构建配置](https://github.com/ggml-org/llama.cpp/blob/v1.0.0/ggml/src/ggml-cuda/CMakeLists.txt)
+在 `z8-kit` 根目录设置 `kit=$(pwd -P)`。以下编译和下载命令在 `/srv/work/jackywang` 运行。CUDA 容器用于编译，不需要访问 GPU。先取 CUDA runtime 库，两种引擎共享，R580 的设备驱动库由宿主提供。 [llama.cpp CUDA 构建配置](https://github.com/ggml-org/llama.cpp/blob/v1.0.0/ggml/src/ggml-cuda/CMakeLists.txt)
 
 ```bash
 sudo apt install docker.io git libgomp1 libssl3t64 numactl
