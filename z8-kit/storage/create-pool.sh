@@ -13,9 +13,9 @@ optane=$(lsblk -dnro KNAME -- "$Z8_OPTANE")
 special=/dev/disk/by-partlabel/z8-special
 lba=$(blockdev --getss "$Z8_OPTANE")
 [[ "$lba" == 512 || "$lba" == 4096 ]]
-[[ $(blockdev --getsize64 "$Z8_OPTANE") == 1500301910016 && -b "$special" &&
+[[ $(blockdev --getsize64 "$Z8_OPTANE") == 1500302958592 && -b "$special" &&
     $(lsblk -dnro PKNAME -- "$special") == "$optane" &&
-    $(blockdev --getsize64 "$special") == "$((1500301910016 - 1184 * 1024**3 - 1048576 - 16384 - lba))" ]]
+    $(blockdev --getsize64 "$special") == "$((1500302958592 - 1184 * 1024**3 - 1048576 - 16384 - lba))" ]]
 systemctl is-active --quiet z8-dmzoned.service
 maps=(/dev/mapper/hc620-{4..6})
 for slot in {4..6}; do

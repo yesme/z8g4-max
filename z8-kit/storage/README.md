@@ -36,11 +36,11 @@ ARC 下限 1 GiB、上限 4 GiB，留约 188 GiB 标称 DDR4 给其他服务。�
 | p1–p4 | `dmz-sata0`–`dmz-sata3` | 每个 25,769,803,776（24 GiB） | SATA0–3 缓存，`--seq=96` |
 | p5 | `z8-cold-index` | 910,533,066,752（848 GiB） | 32 个裸索引 |
 | p6–p8 | `dmz-sata4`–`dmz-sata6` | 每个 85,899,345,920（80 GiB） | SATA4–6 缓存，`--seq=320` |
-| p9 | `z8-special` | 228,990,524,928（512 B LBA）或 228,990,521,344（4Kn），约 213.26 GiB | RAIDZ1 的 special 和内嵌 ZIL |
+| p9 | `z8-special` | 228,991,573,504（512 B LBA）或 228,991,569,920（4Kn），约 213.27 GiB | RAIDZ1 的 special 和内嵌 ZIL |
 
 ### 新建 GPT 九分区
 
-脚本核对身份和 1,500,301,910,016 B 容量，拒绝已挂载、带 holder 或属于已导入池的设备。它沿用实测 512 B 或 4 KiB LBA，按 1 MiB 对齐，p9 取 GPT 尾部前的全部可用空间，核对实际字节数。
+脚本核对身份和 1,500,302,958,592 B 容量，拒绝已挂载、带 holder 或属于已导入池的设备。它沿用实测 512 B 或 4 KiB LBA，按 1 MiB 对齐，p9 取 GPT 尾部前的全部可用空间，核对实际字节数。
 
 由 `storage/partition-optane.sh` 完成。
 

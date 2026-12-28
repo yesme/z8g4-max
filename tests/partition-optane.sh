@@ -27,7 +27,7 @@ EOF
 cat > "$tmp/bin/blockdev" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-    --getsize64) if [[ "$2" == */z8-special ]]; then echo 228990521344; else cat "$Z8_FIXTURE/capacity"; fi ;;
+    --getsize64) if [[ "$2" == */z8-special ]]; then echo 228991569920; else cat "$Z8_FIXTURE/capacity"; fi ;;
     --getss) echo 4096 ;;
     *) exit 2 ;;
 esac
@@ -69,7 +69,7 @@ check_refused() {
 check_refused 'model or serial differs from T4' 'Intel sample' wrong dmz-optane-serial
 printf '3200631791616\n' > "$tmp/capacity"
 check_refused 'expected the 1.5 TB' 'Intel sample' dmz-optane-serial dmz-optane-serial
-printf '1500301910016\n' > "$tmp/capacity"
+printf '1500302958592\n' > "$tmp/capacity"
 touch "$tmp/mounted"
 check_refused 'a child is mounted' 'Intel sample' dmz-optane-serial dmz-optane-serial
 rm -- "$tmp/mounted"
@@ -84,5 +84,5 @@ run_partition 'Intel sample' dmz-optane-serial dmz-optane-serial
 grep -Fq -- '--zap-all' "$tmp/actions"
 grep -Fq -- '--new=4:0:+24G --change-name=4:dmz-sata3 --new=5:0:+848G --change-name=5:z8-cold-index --new=6:0:+80G --change-name=6:dmz-sata4' "$tmp/actions"
 grep -Fq -- '--new=8:0:+80G --change-name=8:dmz-sata6 --new=9:0:0 --change-name=9:z8-special' "$tmp/actions"
-grep -Fq -- 'z8-special=228990521344 bytes' "$tmp/output"
+grep -Fq -- 'z8-special=228991569920 bytes' "$tmp/output"
 printf 'Optane partition tests passed: identity, capacity, mounts, holders, importing pool and typed confirmation.\n'

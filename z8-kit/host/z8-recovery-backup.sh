@@ -256,7 +256,7 @@ mapfile -t disks <<< "$root_disks"
 optane=$(sed -n 's/^Z8_OPTANE=\(\/dev\/disk\/by-id\/nvme-[^[:space:]]*\)$/\1/p' \
     /etc/z8-storage/storage.env 2>/dev/null || true)
 if [[ -n "$optane" && -b "$optane" && $(lsblk -dnro TYPE -- "$optane") == disk &&
-    $(blockdev --getsize64 "$optane") == 1500301910016 ]]; then
+    $(blockdev --getsize64 "$optane") == 1500302958592 ]]; then
     disks+=("$(readlink -f "$optane")")
 elif [[ -n "$optane" ]]; then
     printf 'D4800X unavailable or unexpected geometry: %s\n' "$optane" > "$snapshot/storage/optane-unavailable.txt"

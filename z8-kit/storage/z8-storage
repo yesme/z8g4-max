@@ -39,12 +39,12 @@ done < "$config/hybrid.tsv"
 [[ $(printf '%s\n' "${disks[@]}" | sort -u | wc -l) -eq 7 ]] || exit 2
 
 optane_geometry() {
-    [[ -b "$Z8_OPTANE" && $(blockdev --getsize64 "$Z8_OPTANE") == 1500301910016 ]] || return 1
+    [[ -b "$Z8_OPTANE" && $(blockdev --getsize64 "$Z8_OPTANE") == 1500302958592 ]] || return 1
     optane_name=$(lsblk -dnro KNAME -- "$Z8_OPTANE") || return 1
     local lba
     lba=$(blockdev --getss "$Z8_OPTANE") || return 1
     [[ "$lba" == 512 || "$lba" == 4096 ]] || return 1
-    special_bytes=$((1500301910016 - 1184 * 1024**3 - 1048576 - 16384 - lba))
+    special_bytes=$((1500302958592 - 1184 * 1024**3 - 1048576 - 16384 - lba))
 }
 
 check_partition() {

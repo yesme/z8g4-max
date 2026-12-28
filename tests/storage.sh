@@ -37,8 +37,8 @@ if [[ "$1" == '--getpbsz' ]]; then
     exit
 fi
 case "$2" in
-    */nvme-optane) echo 1500301910016 ;;
-    */z8-special) echo 228990524928 ;;
+    */nvme-optane) echo 1500302958592 ;;
+    */z8-special) echo 228991573504 ;;
     */z8-cold-index) echo 910533066752 ;;
     */dmz-sata[0-3]) echo 25769803776 ;;
     */dmz-sata[4-6]) echo 85899345920 ;;
