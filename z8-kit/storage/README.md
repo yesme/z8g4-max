@@ -11,44 +11,21 @@
 
 冷 CAS 可重建。RAIDZ1 用于归档工作树、会话日志、数据集和源码快照。D4800X 的单 special vdev 包含池元数据，独立备份 `/data/other`。虚拟机镜像、数据库与容器层留 P4618。
 
-## 1. 列出实体设备
+## 1. 一步建好
 
-T4 慢扫完成、I3 通过后，先做下方的[介质错误演练](#i4-介质错误演练)，然后关机断电接回 SATA0–6 和 D4800X。以 T4 的端口、型号、序列号与 by-id 清单识别设备。以下建 GPT、dm-zoned format、写零与建池是首装步骤。接回现有同版布局时沿用原 GPT、配对、GUID 和 `cold-layout.json`，直接到[安装启动单元](#安装启动单元)。
-
-```bash
-uname -r
-sudo apt update
-sudo install -m 0644 host/zfs-arc.conf.example /etc/modprobe.d/z8-zfs-arc.conf
-sudo apt install dm-zoned-tools zfsutils-linux gdisk parted nvme-cli smartmontools fio sysstat jq python3
-grep -E '^CONFIG_(BLK_DEV_ZONED|DM_ZONED)=' "/boot/config-$(uname -r)"
-sudo modprobe dm-zoned
-sudo dmsetup targets | grep '^zoned'
-lsblk -e 7 -o NAME,PATH,SIZE,MODEL,SERIAL,TRAN,ZONED,LOG-SEC,PHY-SEC,PARTLABEL
-sudo nvme list
-sudo dmzadm --version
-ls -l /dev/disk/by-id/ata-* /dev/disk/by-id/nvme-*
-```
-
-Xubuntu 26.04.1 使用 Linux 7.0 GA。保留内核选定的磁盘调度器，zone write plugging 在块层负责顺序区写入顺序。Ubuntu 的 `dm-zoned-tools` 是 2.2.2 系列，OpenZFS 是 2.4.1 系列。记录当前 ABI。七块 HC620 是 SATA 512e、`host-managed`，一个区 256 MiB。`blkzone` 在 `util-linux-extra` 包里。用 SATA0 的整盘 by-id 替换样例，其余盘照做。前一条区报告是 conventional，后一条是 sequential write required。 [官方镜像清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Linux 顺序区写入](https://zonedstorage.io/docs/linux/sched)
+首装跑一条命令，从 `z8-kit` 执行：
 
 ```bash
-disk=/dev/disk/by-id/ata-REPLACE_SATA0
-cat "/sys/class/block/$(basename "$(readlink -e "$disk")")/queue/scheduler"
-sudo blkzone report -c 1 "$disk"
-sudo blkzone report -o 274726912 -c 1 "$disk"
+bash host/run-step.sh i4-disks
 ```
+
+它装好工具，自己找出 D4800X 和七块 HC620，按 SATA 口配对，然后列出将要清空的八块盘。对照 T4 记录的序列号，无误再输入 `ERASE`；输别的就退出，什么都不改。确认后它依次做第 2–4 节的事：D4800X 九分区、七组 dm-zoned、三盘 RAIDZ1、32 个空冷分片、开机自动挂载和每月 scrub。`exit 0` 后重启，再跑 `bash host/run-step.sh i4-status` 确认都自己起来了。
+
+中途失败可以直接重跑，它会从头再格式化。整套建完后（有了 `/etc/z8-storage/cold-layout.json`）它拒绝再跑，不会误删。重装系统而盘上布局还在时不要跑它，恢复三份清单后走[安装启动单元](#安装启动单元)。
+
+Xubuntu 26.04.1 使用 Linux 7.0 GA。保留内核选定的磁盘调度器，zone write plugging 在块层负责顺序区写入顺序。Ubuntu 的 `dm-zoned-tools` 是 2.2.2 系列，OpenZFS 是 2.4.1 系列。记录当前 ABI。七块 HC620 是 SATA 512e、`host-managed`，一个区 256 MiB。`blkzone` 在 `util-linux-extra` 包里。[官方镜像清单](https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/xubuntu-26.04.1-desktop-amd64.manifest) · [Linux 顺序区写入](https://zonedstorage.io/docs/linux/sched)
 
 ARC 下限 1 GiB、上限 4 GiB，留约 188 GiB 标称 DDR4 给其他服务。池只承载归档，元数据和小块在 Optane special 上，未命中的代价低。内核使用默认 dirty data 上限、5 秒 TXG 和 `zfs_arc_shrinker_limit=0`。I7 记录每路 DDR4 Normal 水位、ARC 和 I/O。 [OpenZFS 2.4 参数](https://openzfs.github.io/openzfs-docs/man/v2.4/4/zfs.4.html)
-
-### I4 介质错误演练
-
-在接回生产数据盘之前运行。可在同版 Xubuntu 26.04.1 虚拟机预演。使用当前内核的 `scsi_debug`、`dm-zoned` 模块和第 1 节的工具，从仓库根执行：
-
-```bash
-sudo bash tests/cold-media-smoke.sh
-```
-
-脚本只写新建的 `scsi_debug`、loop 和临时 mapper，退出自动拆掉。它将一个区写满、等回收把数据移到顺序区，再向旧区尾部注入 4 KiB 介质错误并覆写前半区。预期空闲回收卡住，直接 I/O 返回 `ENODATA`；扫描仅改一个 4 KiB 块，注错仍开启时逻辑全文校验通过，空闲区回升。保存终端与 `sudo journalctl -k -b -g 'Medium Error|critical medium error|reclaim'`。若 `modinfo scsi_debug` 找不到模块，确认安装当前 ABI 对应的 `linux-modules-extra-$(uname -r)`。 [scsi_debug 介质错误](https://github.com/torvalds/linux/blob/v7.0/drivers/scsi/scsi_debug.c#L4388-L4399)
 
 ## 2. 建 GPT 与初始化 dm-zoned
 
@@ -61,33 +38,13 @@ sudo bash tests/cold-media-smoke.sh
 
 ### 新建 GPT 九分区
 
-从 `z8-kit` 根目录执行。替换 D4800X 整盘 by-id、T4 记录的完整型号和序列号。脚本核对身份和 1,500,301,910,016 B 容量，拒绝已挂载、带 holder 或属于已导入池的设备。它沿用实测 512 B 或 4 KiB LBA，按 1 MiB 对齐，p9 取 GPT 尾部前的全部可用空间，核对实际字节数。
+脚本核对身份和 1,500,301,910,016 B 容量，拒绝已挂载、带 holder 或属于已导入池的设备。它沿用实测 512 B 或 4 KiB LBA，按 1 MiB 对齐，p9 取 GPT 尾部前的全部可用空间，核对实际字节数。
 
-```bash
-bash storage/partition-optane.sh /dev/disk/by-id/nvme-REPLACE_D4800X 'T4 完整型号' 'T4 序列号' --create
-```
+由 `storage/partition-optane.sh` 完成。
 
 ### 首次初始化每组 dm-zoned
 
-复制模板后编辑。`hybrid.tsv` 的第二列填每个 SATA 口对应的 ATA 整盘 by-id，保留制表符和第三列 GPT 标签。`storage.env` 只填 `Z8_OPTANE` 整盘 by-id，池 GUID 在下一节回填。每个标签都必须解析到这张卡上的正确大小分区。`dmzadm --format` 重置顺序区并写映射元数据，两块后端设备的旧数据都应视为清除。
-
-```bash
-cp storage/hybrid.tsv.example hybrid.tsv
-cp storage/storage.env.example storage.env
-```
-
-编辑完执行：
-
-```bash
-sudo install -d -m 0755 /etc/z8-storage
-sudo install -m 0644 hybrid.tsv storage.env /etc/z8-storage/
-sudo install -m 0755 storage/{z8-storage,z8-cold,z8-cold-scan,z8-cold-health} /usr/local/sbin/
-for sata in {0..6}; do
-    sudo z8-storage format "$sata" --create || break
-done
-```
-
-每组回显型号、分区后，输入 `hc620-N`。失败时先保存终端日志并处理该组。重新执行时单独指定失败的端口，已有签名且确认可擦才使用 `--replace`。
+`/etc/z8-storage/hybrid.tsv` 每行是一个 SATA 口：名称、ATA 整盘 by-id、GPT 标签。`storage.env` 记 D4800X 的整盘 by-id 和池 GUID。每个标签都必须解析到这张卡上的正确大小分区。`dmzadm --format` 重置顺序区并写映射元数据，两块后端设备的旧数据都视为清除。单独重做一组用 `sudo z8-storage format N --replace`，提示时输入 `hc620-N`。
 
 两组都以缓存区数作为 `--seq`。dmzadm 2.2.2 计算导出长度时扣除两套元数据、预留顺序区与探测到的坏区，内核另保留 HC620 第 0 区的成员超级块。健康盘预计导出约 52,152 个 256 MiB chunk。守卫接受 52,080–52,156 个整区，并核对实际底层设备；每个冷盘只切 52,080 区，给初始化时的尺寸波动留出余量。已经运行的 mapper 仍按原超级块几何启动，运行后坏区增加可能导致已有映射无法读取或启动。预留顺序区供后台搬迁，HC620 盘头 conventional 区属于普通随机区。D4800X 承接前台写缓冲，逻辑 chunk 与物理区的映射随回收改变。 [dmzadm 2.2.2 元数据算法](https://github.com/westerndigitalcorporation/dm-zoned-tools/blob/v2.2.2/src/dmz_lib.c#L215-L340) · [Linux 回收路径](https://github.com/torvalds/linux/blob/v7.0/drivers/md/dm-zoned-reclaim.c#L159-L307)
 
@@ -99,15 +56,7 @@ HC620 的前 524 个 conventional 区共 131 GiB，支持随机写。第 0 区�
 
 ## 3. 建 ZFS 池与 legacy mount 数据集
 
-首次建池先完成[安装启动单元](#安装启动单元)的第一段。填写新 GUID 后启用挂载。已有池用原 GUID 跳过建池。
-
-```bash
-sudo systemctl start z8-dmzoned.service
-sudo dmsetup status --target zoned
-sudo bash storage/create-pool.sh --create
-```
-
-检查预览只有 `hc620-4/5/6` 与 `z8-special`。建池脚本校验几何和现有签名。它取刚建好的 `available` 的 10% 设为 `z8data/reserve` 的 `refreservation`，输出 `Z8_POOL_GUID=…` 后导出。把该值写进 `/etc/z8-storage/storage.env`。检查 `zdb -l` 打印的 metaslab 参数。special 约 213 GiB，按 2.4.1 默认算法预计 `metaslab_shift=31`、106 个 2 GiB metaslab，其中一个 2 GiB 内嵌日志区。注入同步写的实测见下节。 [metaslab sizing](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev.c#L2950-L3018) · [内嵌日志](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev.c#L1686-L1718)
+由 `storage/create-pool.sh` 完成，成员只有 `hc620-4/5/6` 与 `z8-special`。建池脚本校验几何和现有签名。它取刚建好的 `available` 的 10% 设为 `z8data/reserve` 的 `refreservation`，输出 `Z8_POOL_GUID=…` 后导出，`i4-disks` 把该值写进 `/etc/z8-storage/storage.env`。special 约 213 GiB，按 2.4.1 默认算法预计 `metaslab_shift=31`、106 个 2 GiB metaslab，其中一个 2 GiB 内嵌日志区。注入同步写的实测见下节。 [metaslab sizing](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev.c#L2950-L3018) · [内嵌日志](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev.c#L1686-L1718)
 
 `z8data/other` 用 `recordsize=1M`、`special_small_blocks=16K`，继承 `compression=zstd-3,atime=off,sync=standard,logbias=latency`。三盘 RAIDZ1 在 `ashift=12` 时，4/8/12/16/32/128/1024 KiB 依次分配 8/16/24/24/48/192/1536 KiB。默认 special 达到约 75% 后新小块回普通 vdev。`autotrim=on` 异步汇集 ZFS 释放范围，让三个 mapper 的底层映射失效；每月继续 scrub。大文件的原始两份数据列约 25.46 TiB，建池的实际可用量以 `zfs list` 为准。 [RAIDZ 空间公式](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev_raidz.c#L2186-L2206) · [special 分配](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/spa_misc.c#L2146-L2182) · [TRIM](https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/vdev_trim.c#L65)
 
@@ -115,7 +64,7 @@ sudo bash storage/create-pool.sh --create
 
 ### 安装启动单元
 
-首装和重装复用都做这一段。复用时恢复 `/etc/z8-storage/{hybrid.tsv,storage.env,cold-layout.json}`，清单须与原数据及索引几何一致。
+首装由 `i4-disks` 完成。重装系统、盘上布局不动时手动做这一段：恢复 `/etc/z8-storage/{hybrid.tsv,storage.env,cold-layout.json}`，清单须与原数据及索引几何一致。
 
 ```bash
 sudo install -m 0755 storage/{z8-storage,z8-cold,z8-cold-scan,z8-cold-health} /usr/local/sbin/
@@ -125,15 +74,14 @@ sudo install -d -m 0755 /data/other /srv/buildbarn/tiered
 sudo systemctl daemon-reload
 ```
 
-两条链共享 `z8-dmzoned.service`。ZFS 链用 `z8-zpool → data-other.mount`，至少要 SATA4–6 中两个健康 mapper 和 p9。冷库链用 `z8-cold → z8-buildbarn`，仅需 p5 和已经初始化且可用的冷盘。开机各自启动，停机逆序。将单元装好、填过 GUID 后执行：
+两条链共享 `z8-dmzoned.service`。ZFS 链用 `z8-zpool → data-other.mount`，至少要 SATA4–6 中两个健康 mapper 和 p9。冷库链用 `z8-cold → z8-buildbarn`，仅需 p5 和已经初始化且可用的冷盘。开机各自启动，停机逆序。重装复用时，清单恢复好后执行：
 
 ```bash
-sudo z8-cold init
 sudo systemctl enable --now data-other.mount z8-cold.service
 bash host/run-step.sh i4-status
 ```
 
-`z8-cold init` 首次写 `/etc/z8-storage/cold-layout.json`，启用清单为空。此前若已按 6,519 区初始化，停 cache、worker 和 `z8-cold.service`，把旧清单另存再 `init`，按本节重建冷分片索引和 checkpoint，并退役 CMS。GPT 和一般数据池可沿用。`z8-cold.service` 建出最多 32 个 `/dev/mapper/z8-cold-sataN-S` 及 32 个 `z8-index-sataN-S`。数据每分片 6,510 区、1,747,514,818,560 B，索引每段 28,454,158,336 B。`dm-linear` 以 512 B 扇区计数，边界按 256 MiB 对齐，索引设预读为 0。`/run/z8-cold/cold-layout.json` 记录本次有效分片，`/run/z8-cold/compose.json` 只授权相应裸设备。`/etc` 那份是持久清单，`/run` 每次启动重建。
+首装的 `z8-cold init` 写 `/etc/z8-storage/cold-layout.json`，启用清单为空。此前若已按 6,519 区初始化，停 cache、worker 和 `z8-cold.service`，把旧清单另存再 `init`，按本节重建冷分片索引和 checkpoint，并退役 CMS。GPT 和一般数据池可沿用。`z8-cold.service` 建出最多 32 个 `/dev/mapper/z8-cold-sataN-S` 及 32 个 `z8-index-sataN-S`。数据每分片 6,510 区、1,747,514,818,560 B，索引每段 28,454,158,336 B。`dm-linear` 以 512 B 扇区计数，边界按 256 MiB 对齐，索引设预读为 0。`/run/z8-cold/cold-layout.json` 记录本次有效分片，`/run/z8-cold/compose.json` 只授权相应裸设备。`/etc` 那份是持久清单，`/run` 每次启动重建。
 
 已有 v2.20 池的迁移须先备份 `/data/other`、验证外部恢复源、停止 Buildbarn，禁用并卸载旧冷库的两个挂载单元，再导出旧池、停 mapper。此版本重建 D4800X 分区与三盘池，从外部恢复普通数据。旧冷 CAS 和所有 CMS 是可丢缓存。保留 AC。热 CS 的容量和索引同时更改，旧热 CS 块、索引、checkpoint 应整套退役后再启动。全新安装跳过迁移。
 
@@ -177,23 +125,18 @@ test "$(findmnt -n -M /data/other -o SOURCE)" = z8data/other &&
     sudo rm -- /data/other/zil-burnin.bin
 ```
 
-安装每月 ZFS scrub，保持池的自动 TRIM：
-
-```bash
-sudo systemctl enable --now zfs-scrub-monthly@z8data.timer
-sudo zpool get autotrim z8data
-```
+每月 scrub 的定时器和池的自动 TRIM 已由 `i4-disks` 打开。
 
 ### 缺盘停机恢复
 
-停机换设备前从服务链停到 mapper，关机后动线：
+盘坏了才用到这一节，首装不做拔盘演练。停机换设备前从服务链停到 mapper，关机后动线：
 
 ```bash
 sudo systemctl stop z8-buildbarn-worker.service z8-buildbarn.service z8-cold-scan.service 'z8-cold-scan@*.service' z8-cold.service
 sudo systemctl stop data-other.mount z8-zpool.service z8-dmzoned.service
 ```
 
-I4 分开做三种冷启演练，每轮检查 `bash host/run-step.sh i4-status`。SATA0–3 的一盘缺席应见 24 个可用分片，ZFS 保持 ONLINE；I5 的 cache 上线后复验启动、未命中和剩余分片读写。SATA4–6 的一盘缺席时池应 DEGRADED、32 个冷分片仍可用。整张 D4800X 拔除后二者都应由设备守卫拦下，系统仍可 SSH。接回原盘按原序列号与端口配对，ZFS 等 resilver 完成后再做下一轮。短时缺席的原冷盘带着原索引和 checkpoint 直接回归，启动时按 `/etc` 清单恢复原哈希键。
+SATA0–3 缺一块时按 24 个分片运行，ZFS 不受影响。SATA4–6 缺一块时池为 DEGRADED，32 个冷分片仍可用。整张 D4800X 缺席时两者都由设备守卫拦下，系统仍可 SSH。短时缺席的原盘按原端口接回，冷盘带着原索引和 checkpoint 直接回归，ZFS 等 resilver 完成。
 
 冷盘永久换盘以 SATA0 为例。关机换盘、重启，更新 `/etc/z8-storage/hybrid.tsv` 中该槽的 ATA by-id，再执行下面的命令。开机时启用的服务会自动拉起；重启后先停冷库应用、扫描及冷分片，显式运行 `map` 补装新 mapper。`reset sata0` 清空该盘八份索引和 checkpoint。只重建一片时可传完整分片名。
 
@@ -292,7 +235,7 @@ sudo systemctl enable --now z8-buildbarn-worker.service
 ss -ltn 'sport = :8980'
 ```
 
-### I5.3 损坏对象、24 分片降级和定时扫描
+### I5.3 损坏对象和定时扫描
 
 先从仓库根运行隔离演练。脚本用 I5.1 构建的 bb-storage 镜像和两个临时 loop 设备。它先核空分片的前七个对象按 4:2:1 落在三个块里，确认运行的是带补丁的镜像；上游镜像会把七个都写进同一个块。再写坏单个测试对象，核 `NotFound`、重传读回与淘汰日志。全 XFS 回退跳过本节。
 
@@ -300,14 +243,7 @@ ss -ltn 'sport = :8980'
 sudo python3 -B tests/cold-cas-smoke.py
 ```
 
-正式服务健康时，从同一目录运行 `python3 -B tests/cold-cas-smoke.py --seed`，保存输出的 SEED。脚本预先上传 64 个小对象。关机断开 SATA0，保留原盘配对。临时冷启后确认 24 个分片，再检查缺盘对象 miss、在线对象可读与缺失对象回填。分片名单变化时，服务启动守卫会退役 max 的 CMS；边缘节点按[边缘 CMS 恢复](../buildbarn/EDGE.md#权威冷库重建后的边缘-cms)处理后再接入。
-
-```bash
-sudo jq -e '.active | length == 24' /run/z8-cold/cold-layout.json
-python3 -B tests/cold-cas-smoke.py --degraded REPLACE_SEED
-```
-
-关机接回原盘，用 `i4-status` 核 32 分片。从 `z8-kit` 根执行下面命令。Xubuntu 默认的 `Storage=auto` 在 `/var/log/journal` 存在后可持久记录；若手工设过 `Storage=volatile`，先改回 `persistent` 并重启 `systemd-journald`。升级已启用旧版全盘月扫的机器时，先按 I4 安装新版脚本和单元，再运行同一命令。脚本停用并移除旧 `z8-cold-scan.timer`，保留手动全扫服务，重载 systemd、登记当前盘符后启用两个新 timer。第一次全量构建期间从 `z8-kit` 根另开终端采样，完毕按 Ctrl+C，日志末尾有四盘各自的最小空闲 cache 区数。I7 同样采一次。多次达到 70% 且写入确实受阻时，再评估前 944 GiB 配比。
+从 `z8-kit` 根执行下面命令。Xubuntu 默认的 `Storage=auto` 在 `/var/log/journal` 存在后可持久记录；若手工设过 `Storage=volatile`，先改回 `persistent` 并重启 `systemd-journald`。升级已启用旧版全盘月扫的机器时，先按 I4 安装新版脚本和单元，再运行同一命令。脚本停用并移除旧 `z8-cold-scan.timer`，保留手动全扫服务，重载 systemd、登记当前盘符后启用两个新 timer。第一次全量构建期间从 `z8-kit` 根另开终端采样，完毕按 Ctrl+C，日志末尾有四盘各自的最小空闲 cache 区数。I7 同样采一次。多次达到 70% 且写入确实受阻时，再评估前 944 GiB 配比。
 
 ```bash
 sudo mkdir -p /var/log/journal

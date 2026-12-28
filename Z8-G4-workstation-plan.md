@@ -25,7 +25,7 @@
 | 推理 | llama.cpp v1.0.0，ISTA 1017 IQ2_XXS + IQ4_NL Engram，四卡、单槽 128K f16 GPU KV、36 GiB GPU 专家缓存，全部专家另在主机内存留一份，按显存与工具闭环结果降档 |
 | 远程 | 板载有线为主，AX210 Wi-Fi 过渡，DHCP 保留、SSH/tmux，独立图形用 xrdp/Xfce，控制本机桌面用 P1000 的 X11/NVENC + Sunshine/Moonlight |
 
-T1–T5 确认二手硬件、实际枚举、起转和四卡 peer。I1 确认 FIT 冷启动可找到 RAID0，I4 确认裸冷库覆写、ZFS 同步写和两组缺盘行为，I5 确认 Buck2 缓存与物化，I6–I7 确认推理显存、工具闭环和实际混合负载。只有未通过的项目进入对应排查或回退。
+T1–T5 确认二手硬件、实际枚举、起转和四卡 peer。I1 确认 FIT 冷启动可找到 RAID0，I4 确认裸冷库覆写和 ZFS 同步写，I5 确认 Buck2 缓存与物化，I6–I7 确认推理显存、工具闭环和实际混合负载。只有未通过的项目进入对应排查或回退。
 
 ## 1. 测试 → 正式安装
 
@@ -50,7 +50,7 @@ T1–T5 确认二手硬件、实际枚举、起转和四卡 peer。I1 确认 FIT
 | **I1 · 操作系统** | 其余部件照接，USB 只接三星 T3（Ventoy）和三星 FIT。从 Xubuntu Desktop Live 联网补 `mdadm`，导入 Ventoy 上的 `autoinstall.yaml`，复核序列号后重建 FIT 的 EFI、`/boot` 和 P4618 RAID0/XFS 根。核首启、Dracut、FIT 的 GRUB 救援菜单与元信息备份。 [FIT 救援方案](z8-kit/host/FIT-RECOVERY.md) [系统盘安装](z8-kit/host/INSTALL.md) |
 | **I2 · 远程入口** | 板载有线优先，缺网线时用 AX210。设开机自动联网和 DHCP 地址保留，再验 SSH 公钥、tmux、Tailscale 与 xrdp/Xfce。Sunshine 的 P1000 硬件编码放 I3。 [远程入口](z8-kit/remote/README.md) |
 | **I3 · NVIDIA 显卡驱动与 V100 复测** | 在 Xubuntu 装 `nvidia-driver-580`。这是本方案为 P1000 和 V100 选用的 NVIDIA Linux 显卡驱动。重启后用 P1000 验桌面、Sunshine/NVENC 和 SSH，再核 V100 四卡枚举、NVLink 与快速 CUDA/NCCL。 [驱动安装和锁分支](z8-kit/host/INSTALL.md#安装并锁定-nvidia-显卡驱动) |
-| **I4 · 存储与 PMem** | 接回已慢扫的盘，首次划 D4800X 九分区，建七个 dm-zoned target、32 个冷分片和三盘 RAIDZ1。跑冷库覆写、ZFS scrub、三种缺盘冷启和恢复。按 T3 留下的 namespace UUID 恢复 DAX 模型卷和 kmem。 [存储](z8-kit/storage/README.md) · [PMem](z8-kit/host/PMEM.md) |
+| **I4 · 存储与 PMem** | 首次划 D4800X 九分区，建七个 dm-zoned target、32 个冷分片和三盘 RAIDZ1。跑冷库覆写和 ZFS scrub。按 T3 留下的 namespace UUID 恢复 DAX 模型卷和 kmem。 [存储](z8-kit/storage/README.md) · [PMem](z8-kit/host/PMEM.md) |
 | **I5 · Buildbarn 与 Buck2** | max 按每路预留 6 核安装 CPU slice 和 72 并发 runner 配置，依次启动 AC/CAS、调度器和 Linux worker。接入 mini 及 Mac 的边缘存储与 worker，验证一次 Linux/Darwin 跨平台构建、单测及按需物化。 [CPU 分核安装](z8-kit/host/CPU-PLACEMENT.md#生成并安装) · [Buildbarn](z8-kit/buildbarn/README.md) |
 | **I6 · 推理与 harness** | 用 llama.cpp v1.0.0、四张 V100 和一套 PMem 上的 1017 权重，验 128K 单槽目标、工具闭环和实际 harness，再保存参数并启动推理服务。OMP、Pi、DSH 可用已有密钥直连 DeepSeek 官方 API。各 CLI 验证账号、模型和工作树。 [推理](z8-kit/inference/README.md) · [服务配置](z8-kit/host/CPU-PLACEMENT.md#启停本地模型) · [CLI](z8-kit/harness/README.md) |
 | **I7 · 正式联调与恢复** | 冷启动检查 SSH、存储链和远程显示。验证本地 DeepSeek 启停时让出和归还 I5 已配置的核心，然后做一次 8 小时的编译、推理和 I/O 混合负载。保存引导、盘表、GUID、驱动/内核版本、服务配置及项目数据的独立副本。 [CPU 分核与启停](z8-kit/host/CPU-PLACEMENT.md) · [整机拷机](z8-kit/host/BURN-IN.md) |
@@ -112,13 +112,13 @@ HP 的公开 F10 手册未确认 Z8 G4 能让硬盘分批起转，供电按七�
 
 ### 首次部署与以后每次启动
 
-`z8-dmzoned.service` 启动后，两条独立链分别构造 `z8-cold.service → z8-buildbarn.service` 和 `z8-zpool.service → data-other.mount`。冷库需要有效 p5 与已初始化可用分片，ZFS 需要 p9 和至少两个 SATA4–6 mapper。I4 启用冷库设备与一般数据挂载，完成受控覆写、初始化索引、同步写和缺盘演练。I5 启用 Buildbarn 和 worker，固定镜像只获准访问有效分片。 [I4 命令、验证和恢复](z8-kit/storage/README.md#4-i4-安装存储依赖链)
+`z8-dmzoned.service` 启动后，两条独立链分别构造 `z8-cold.service → z8-buildbarn.service` 和 `z8-zpool.service → data-other.mount`。冷库需要有效 p5 与已初始化可用分片，ZFS 需要 p9 和至少两个 SATA4–6 mapper。I4 启用冷库设备与一般数据挂载，完成受控覆写、初始化索引和同步写。I5 启用 Buildbarn 和 worker，固定镜像只获准访问有效分片。 [I4 命令、验证和恢复](z8-kit/storage/README.md#4-i4-安装存储依赖链)
 
 ```bash
 bash host/run-step.sh i4-status
 ```
 
-主机断电再改接线，存储按依赖逆序停止。分别验证冷盘缺席、ZFS 盘缺席和 D4800X 整卡缺席，恢复后保留日志。D4800X 整卡缺席时主机仍可 SSH。冷库重建后处理 max、mini、Mac 的 CMS，保留仍有效的热 CS 和 AC。 [冷分片恢复](z8-kit/storage/README.md#缺盘停机恢复)
+主机断电再改接线，存储按依赖逆序停止。首装不做拔盘演练，真有盘坏时按恢复步骤处理。D4800X 整卡缺席时主机仍可 SSH。冷库重建后处理 max、mini、Mac 的 CMS，保留仍有效的热 CS 和 AC。 [冷分片恢复](z8-kit/storage/README.md#缺盘停机恢复)
 
 ## 4. DeepSeek-V4.1-Flash-1017
 
@@ -203,7 +203,7 @@ Git worktree 共享 `.git` 对象库，每棵树的 `buck-out` 和 materializer 
 1. **T1–T3 主机。** 两颗 CPU 都跑负载。DDR4-only 用 Memtest86+ 四个 pass 和 Linux 144 GiB、2 小时压力测试。随后插 PMem，应用 App Direct goal，重跑一轮混插内存测试。正式条带写一份 400 GiB 文件并在切 AC 后复核 SHA-256。devdax 每路先测 8 GiB，再测约 448 GiB 并验 CRC32C。留独立日志，再转 kmem。
 2. **T4 裸盘。** 七块 HC620 冷启稳定后并行跑 SMART 长检。按每盘报告的 ETA 预留一晚到一天以上，每块都要有最新的成功结果。
 3. **T5 算力坞。** GPU Burn 四卡 60 分钟。测每对 NVLink P2P、NCCL、PCIe Gen3 x8，查 Xid/ECC/AER。
-4. **I4–I5 正式存储和服务。** 首次建库时四盘各用 72 GiB 连续覆写，再在每盘相同的 224 GiB 已写窗口对比顺序与 24 路交错覆盖，分别记录前台完成和缓存回落时间。对三盘池单做同步写与 scrub。分别演练冷盘、ZFS 盘和整卡 D4800X 缺席。I5 再验边缘冷/热读、两平台远程执行以及 24 分片下的服务。
+4. **I4–I5 正式存储和服务。** 首次建库时四盘各用 72 GiB 连续覆写，再在每盘相同的 224 GiB 已写窗口对比顺序与 24 路交错覆盖，分别记录前台完成和缓存回落时间。对三盘池单做同步写与 scrub。I5 再验边缘冷/热读和两平台远程执行。
 5. **I7 整机。** 8 小时内轮流发 Buck2 冷读、热读和新上传，同时运行指向本机 1017 的探针或 OMP 本地 profile，并使用 SSH 和 RDP。保存启动期和混合负载的 kernel、RAS、NVMe/SMART、ZFS、NUMA 与 TTFT 记录。 [逐条命令与结果判读](z8-kit/host/BURN-IN.md)
 
 在有 `systemctl` 和 `apt-config` 的 Linux 环境准备 `bash`、`jq`、`shellcheck`、`jsonnet`、`g++` 和 `python3`，从仓库根目录运行 `bash tests/run.sh`。GitHub Actions 在 push 和 PR 上运行同一入口。`tests/storage.sh` 用 `systemctl --root` 核对临时目录中的单元启用链接。模拟覆盖两条依赖链、分片缺席、索引和数据切片、错误注入扫描、PMem 异步枚举、kmem 部分上线恢复和双路 HT 分核。

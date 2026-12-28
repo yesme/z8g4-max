@@ -89,7 +89,7 @@ import sys
 with open(sys.argv[1], "rb", buffering=0) as disk:
     found = [i for i in range(1, 16) if os.pread(disk.fileno(), 4096, i << 24) == b"7" * 4096]
 assert len(found) == 1, found
-print(((found[0] << 24) + (8 << 20)) // 4096)
+print(((found[0] << 24) + (8 << 20)) // 512)
 PY
 )
 params=/sys/module/scsi_debug/parameters
