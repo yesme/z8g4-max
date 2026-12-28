@@ -68,15 +68,15 @@
 
 四张 V100 保持接好。装正式系统的 R580，重启核 ABI、驱动与 SSH。跑 `i3-sunshine`，用 P1000 的本机 X11 桌面验 Sunshine/Moonlight 和编码会话。用 T5 的 UUID 对照四卡，从 SanDisk 复制 [T5 的 CUDA 验机工具](INSTALL.md#算力坞验收)，快速复测 CUDA/NCCL 和 NVLink。 [R580 安装](INSTALL.md#安装并锁定-nvidia-显卡驱动) · [Sunshine](../remote/README.md#sunshine)
 
-### I4 · PMem 复用、建数据池与冷启演练
+### I4 · PMem 复用与建数据池
 
 1. 跑 `i4-pmem`，重启后跑 `t3-kmem`，确认 `/srv/pmem-model` 挂为 XFS DAX、两个 kmem 节点上线。PMem 已有的 goal、namespace 和 XFS 直接沿用。 [正式系统恢复 PMem](PMEM.md#i4-在正式系统复用-pmem)
-2. 先装存储工具并运行[介质错误演练](../storage/README.md#i4-介质错误演练)。关机断电接回 D4800X 和七块 HC620，光驱留 SATA7。启动后按 T4 序列号核盘，从 D4800X 整盘 by-id 新建九分区。按 `hybrid.tsv` 逐组初始化映射；SATA0–3 用 24 GiB 缓存，SATA4–6 用 80 GiB。仅后三个 mapper 加 p9 建 RAIDZ1，保存池 GUID。p5 留作 848 GiB 裸索引。 [I4 磁盘配置与建池](../storage/README.md#1-列出实体设备)
-3. 启用 `data-other.mount` 和 `z8-cold.service`。仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"` 和 `bash host/run-step.sh i4-cold-interleaved "$HOME/z8-burnin"`，核对四盘已写窗口交错覆盖的含回收吞吐均达到各自顺序基线的 70%，再清零 32 个索引并启用分片。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。分别冷启验证少一块冷盘、少一块 ZFS 盘、整卡 D4800X 缺席，每轮用 `bash host/run-step.sh i4-status` 收日志，恢复后确认 32 个分片和三盘池 ONLINE。冷库持续写不达门槛可用全 XFS 回退。I4 配好后运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 单元和演练](../storage/README.md#4-i4-安装存储依赖链) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
+2. 跑 `bash host/run-step.sh i4-disks`，对照八块盘的表，输入 `ERASE`。它清空 D4800X 和七块 HC620 并建好全部分区、映射、ZFS 池和冷分片。`exit 0` 后重启，跑 `i4-status`。 [I4 磁盘](../storage/README.md#1-一步建好)
+3. 仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"` 和 `bash host/run-step.sh i4-cold-interleaved "$HOME/z8-burnin"`，核对四盘已写窗口交错覆盖的含回收吞吐均达到各自顺序基线的 70%，再清零 32 个索引并启用分片。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。冷库持续写不达门槛可用全 XFS 回退。I4 配好后运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 覆写和 scrub](../storage/README.md#冷库连续覆写) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
 
 ### I5 · Buildbarn 与 Buck2
 
-先确认两路 kmem 和 I4 确定的存储路径。装 Docker、复制配置与单元、建目录（含模型卷上的热 CS 索引目录），然后安装默认每路 6 核的 CPU slice 和 runner drop-in，最后启用存储、调度器、Linux worker。按 [I5.3](../storage/README.md#i53-损坏对象24-分片降级和定时扫描) 演练坏对象与 24 分片、启用冷盘自检与取证定时器、记录首次全量构建的四盘水位。先在 max 验缓存读写和按需物化，再接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
+先确认两路 kmem 和 I4 确定的存储路径。装 Docker、复制配置与单元、建目录（含模型卷上的热 CS 索引目录），然后安装默认每路 6 核的 CPU slice 和 runner drop-in，最后启用存储、调度器、Linux worker。按 [I5.3](../storage/README.md#i53-损坏对象和定时扫描) 核坏对象处理、启用冷盘自检与取证定时器、记录首次全量构建的四盘水位。先在 max 验缓存读写和按需物化，再接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
 
 ### I6 · 正式推理和 CLI
 

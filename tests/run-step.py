@@ -793,6 +793,79 @@ ata-HC620-1
     (root / "systemctl.log").unlink()
     stub(fake_bin / "findmnt", '[[ ! -e "$Z8_FIXTURE/unmounted" ]]')
 
+    # The disk step pairs each drive with its SATA port, erases only after the typed word, and answers the
+    # questions of the tools it runs. Once the cold layout exists, it does nothing.
+    shutil.copytree(script.parents[1] / "storage", root / "kit/storage")
+    shutil.copy(script.with_name("zfs-arc.conf.example"), fixture_host)
+    text, disk_step = fixture.read_text(), fixture_host / "disk-step.sh"
+    for old, new in ((f"them: ' > {typed}", "them: '"), ("/etc/modprobe.d/", f"{root}/etc/"), ("/data/other", f"{root}/other"),
+                     ("/srv/buildbarn", f"{root}/buildbarn"), ("| tee /dev/stderr", "")):
+        assert old in text, old
+        text = text.replace(old, new)
+    disk_step.write_text(text)
+    steps, optane = root / "disks.log", dev / "nvme1n1"
+    for path in (optane, *drives):
+        path.touch()
+    (diskdir / "nvme-INTEL_D4800X_1").symlink_to(optane)
+    record = 'read -r word; printf "%s %s <%s>\\n" "${0##*/}" "$*" "$word" >> "$Z8_FIXTURE/disks.log"\n'
+    for name in ("partition-optane.sh", "z8-storage"):
+        stub(root / "kit/storage" / name, record)
+    stub(root / "kit/storage/create-pool.sh", record + "printf 'Initial available: 1 bytes\\nZ8_POOL_GUID=4242\\n'")
+    stub(root / "kit/storage/z8-cold", 'echo "z8-cold $*" >> "$Z8_FIXTURE/disks.log"; touch "$Z8_FIXTURE/etc/z8-storage/cold-layout.json"')
+    stub(fake_bin / "findmnt", "echo xfs")
+    for tool in ("dmsetup", "zpool"):
+        stub(fake_bin / tool, ":")
+    stub(fake_bin / "wipefs", 'echo "wipefs $*" >> "$Z8_FIXTURE/disks.log"')
+    stub(fake_bin / "lsblk", f"""
+case "$*" in
+    "-bdnro SIZE,ZONED -- "*HC620*) echo '14000519643136 host-managed' ;;
+    "-bdnro SIZE,ZONED -- "*) echo '512110190592 none' ;;
+    "-dbnro PATH,SIZE,TRAN,TYPE") printf '/dev/nvme0n1 3200631791616 nvme disk\\n{optane} 1500301910016 nvme disk\\n' ;;
+    "-dnro SERIAL -- "*) echo OPTANE1 ;;
+    "-dno MODEL -- "*) echo 'INTEL SSD D4800X' ;;
+    "-dno PATH,SIZE,MODEL,SERIAL -- "*) echo "DISK ${{!#}}" ;;
+    *) exit 2 ;;
+esac
+""")
+    ports = dict(zip(range(7), (4, 1, 7, 2, 6, 3, 5)))
+    def cable(ports):
+        (root / "ports").write_text("".join(f"{drives[drive]} pci-0000:00:17.0-ata-{port}.0\n" for drive, port in ports.items()))
+    stub(fake_bin / "udevadm", 'if [[ "$*" == *ID_PATH* ]]; then awk -v path="${!##--name=}" \'$1 == path { print $2 }\' '
+                               '"$Z8_FIXTURE/ports"; else echo INTEL_D4800X_1; fi')
+    typed.write_text("ERASE\n")
+    for wrong, reason in (({**ports, 0: 8}, "No SATA port 0 to 6"), ({**ports, 0: 1}, "Two drives on SATA0")):
+        cable(wrong)
+        result = run("i4-disks", target=disk_step)
+        assert result.returncode == 2 and reason in result.stdout and not steps.exists(), result.stdout
+    cable(ports)
+    typed.write_text("erase\n")
+    result = run("i4-disks", target=disk_step)
+    assert result.returncode == 2 and "Nothing erased" in result.stdout and not steps.exists(), result.stdout
+    typed.write_text("ERASE\n")
+    result = run("i4-disks", target=disk_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    by_port = [drives[drive] for drive in sorted(ports, key=ports.get)]
+    assert (root / "etc/z8-storage/hybrid.tsv").read_text() == "".join(
+        f"hc620-{port}\t{drive}\tdmz-sata{port}\n" for port, drive in enumerate(by_port))
+    assert f"SATA0    DISK {by_port[0]}\n" in result.stdout and f"D4800X   DISK {diskdir}/nvme-INTEL_D4800X_1\n" in result.stdout
+    settings = (root / "etc/z8-storage/storage.env").read_text()
+    assert f"\nZ8_OPTANE={diskdir}/nvme-INTEL_D4800X_1\nZ8_POOL_GUID=4242\n" in settings, settings
+    assert steps.read_text().splitlines() == [
+        f"partition-optane.sh {diskdir}/nvme-INTEL_D4800X_1 INTEL SSD D4800X OPTANE1 --create <OPTANE1>",
+        "wipefs --all /dev/disk/by-partlabel/z8-special",
+        *(f"z8-storage format {port} --replace <hc620-{port}>" for port in range(7)),
+        "create-pool.sh --create <z8data>", "z8-cold init"], steps.read_text()
+    units = (root / "systemctl.log").read_text().splitlines()
+    assert units[-2:] == ["start z8-dmzoned.service", "enable --now data-other.mount z8-cold.service zfs-scrub-monthly@z8data.timer"], units
+    assert len(list((root / "etc/systemd/system").glob("z8-cold*"))) == 7 and (root / "etc/systemd/system/data-other.mount").exists()
+    steps.unlink()
+    result = run("i4-disks", target=disk_step)
+    assert result.returncode == 2 and "set up already" in result.stdout and not steps.exists(), result.stdout
+    (root / "systemctl.log").unlink()
+    for tool in ("udevadm", "dmsetup", "zpool", "wipefs"):
+        (fake_bin / tool).unlink()
+    stub(fake_bin / "findmnt", '[[ ! -e "$Z8_FIXTURE/unmounted" ]]')
+
     # Each node with CPUs gets the demotion check; the slow nodes have none.
     for node, cpus in enumerate(("0-25,52-77", "26-51,78-103", "", "")):
         (root / f"nodes/node{node}").mkdir(parents=True, exist_ok=True)

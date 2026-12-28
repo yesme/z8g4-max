@@ -47,6 +47,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i3-sunshine                  Set up Sunshine, which streams the desktop on the P1000 to Moonlight
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
   i4-pmem                      Take over the PMem that T3 set up: model volume now, slow memory from the next boot on
+  i4-disks                     Erase the D4800X and the seven HC620: partitions, dm-zoned pairs, ZFS pool and cold slices
   i4-status                    Collect pool, cold slices and boot journal, including failed units
   i4-cold-aging LOG_DIRECTORY  Test four empty cold disks with 72 GiB each and three overwrites
   i4-cold-interleaved LOG_DIRECTORY  Compare serial and 24-way overwrites of the same seeded windows, including reclaim
@@ -1138,6 +1139,79 @@ EOF
             install_slow_memory "${found[@]}"
             echo 'Restart now: sudo reboot. Then run: bash host/run-step.sh t3-kmem'
             ;;
+        i4-disks)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            [[ $(findmnt -nro FSTYPE -M / || true) == xfs ]] || fail 'Run this step in the installed system, started from the FIT.'
+            # Written near the end. Before that, an interrupted run may start over.
+            [[ ! -e /etc/z8-storage/cold-layout.json ]] || fail 'These disks are set up already: /etc/z8-storage/cold-layout.json exists.'
+            sudo install -m 0644 host/zfs-arc.conf.example /etc/modprobe.d/z8-zfs-arc.conf
+            sudo apt-get update
+            sudo apt-get install -y dm-zoned-tools dmsetup zfsutils-linux gdisk parted nvme-cli smartmontools util-linux-extra fio sysstat jq python3
+            set +x
+            mapfile -t found < <(host_managed_drives)
+            [[ ${#found[@]} == 7 ]] || fail "Found ${#found[@]} host-managed 14 TB SATA drives, expected seven: ${found[*]##*/}"
+            selected_nodes=()
+            for disk in "${found[@]}"; do
+                # SATA0 on the board is the first port of the controller, which udev counts from 1.
+                id=$(udevadm info --query=property --property=ID_PATH --value --name="$disk")
+                [[ "$id" =~ -ata-([1-7])(\.0)?$ ]] || fail "No SATA port 0 to 6 for ${disk##*/}: $id"
+                node=$((BASH_REMATCH[1] - 1))
+                [[ -z "${selected_nodes[node]:-}" ]] || fail "Two drives on SATA$node: ${selected_nodes[node]##*/} ${disk##*/}"
+                selected_nodes[node]=$disk
+            done
+            mapfile -t found < <(disks | awk -F'\t' '$2 == 1500301910016 && $3 == "nvme" { print $1 }')
+            [[ ${#found[@]} == 1 ]] || fail "Expected one 1.5 TB D4800X, found ${#found[@]}: ${found[*]}"
+            data=/dev/disk/by-id/nvme-$(disk_serial "${found[0]}")
+            [[ $(readlink -f "$data") == "${found[0]}" ]] || fail "No stable name for ${found[0]}: $data"
+            id=$(lsblk -dnro SERIAL -- "$data")
+
+            printf '\n[These eight disks will be erased]\n'
+            for node in {0..6}; do
+                printf 'SATA%s    %s\n' "$node" "$(lsblk -dno PATH,SIZE,MODEL,SERIAL -- "${selected_nodes[node]}")"
+            done
+            printf 'D4800X   %s\n\nSATA0-3 become the Buildbarn cold store, SATA4-6 the ZFS pool.\n' \
+                "$(lsblk -dno PATH,SIZE,MODEL,SERIAL -- "$data")"
+            # The table goes through the log pipe, the question straight to the terminal.
+            sleep 1
+            printf 'Type ERASE to erase them: ' > /dev/tty
+            read -r text < /dev/tty
+            [[ "$text" == ERASE ]] || fail 'Nothing erased.'
+            hold_sudo
+            set -x
+
+            sudo install -d -m 0755 /etc/z8-storage /data/other /srv/buildbarn/tiered
+            for node in {0..6}; do
+                printf 'hc620-%s\t%s\tdmz-sata%s\n' "$node" "${selected_nodes[node]}" "$node"
+            done | sudo tee /etc/z8-storage/hybrid.tsv
+            sed "s|^Z8_OPTANE=.*|Z8_OPTANE=$data|" storage/storage.env.example | sudo tee /etc/z8-storage/storage.env
+            sudo install -m 0755 storage/{z8-storage,z8-cold,z8-cold-scan,z8-cold-health} /usr/local/sbin/
+            sudo systemctl mask zfs-import-cache.service zfs-import-scan.service
+            sudo install -m 0644 storage/systemd/{z8-dmzoned.service,z8-zpool.service,z8-cold.service,data-other.mount} \
+                storage/systemd/z8-cold-{scan.service,scan@.service,health.service,health.timer,selftest.service,selftest.timer} \
+                /etc/systemd/system/
+            sudo systemctl daemon-reload
+            # An interrupted run may have left them up.
+            sudo systemctl stop data-other.mount z8-cold.service z8-zpool.service z8-dmzoned.service
+
+            # The word typed above answers the question that each of these tools asks.
+            sudo bash storage/partition-optane.sh "$data" "$(lsblk -dno MODEL -- "$data")" "$id" --create <<< "$id"
+            # An earlier run's pool label would stop create-pool.sh.
+            sudo wipefs --all /dev/disk/by-partlabel/z8-special
+            for node in {0..6}; do
+                sudo /usr/local/sbin/z8-storage format "$node" --replace <<< "hc620-$node"
+            done
+            sudo systemctl start z8-dmzoned.service
+            sudo dmsetup status --target zoned
+            text=$(sudo bash storage/create-pool.sh --create <<< z8data | tee /dev/stderr)
+            id=$(sed -n 's/^Z8_POOL_GUID=\([0-9]*\)$/\1/p' <<< "$text")
+            [[ -n "$id" ]] || fail 'The pool was created without a readable GUID.'
+            sudo sed -i "s/^Z8_POOL_GUID=.*/Z8_POOL_GUID=$id/" /etc/z8-storage/storage.env
+            sudo /usr/local/sbin/z8-cold init
+            sudo systemctl enable --now data-other.mount z8-cold.service zfs-scrub-monthly@z8data.timer
+            findmnt -M /data/other
+            sudo zpool status -P z8data
+            echo 'Restart now: sudo reboot. Then run: bash host/run-step.sh i4-status'
+            ;;
         i4-status)
             sudo journalctl -b -o short-monotonic --no-pager -u z8-dmzoned -u z8-zpool \
                 -u z8-cold -u data-other.mount -u z8-buildbarn
@@ -1206,7 +1280,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
