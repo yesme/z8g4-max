@@ -1,7 +1,9 @@
+import hashlib
 import json
 from pathlib import Path
 import os
 import re
+import shutil
 import signal
 import subprocess
 from tempfile import TemporaryDirectory
@@ -120,6 +122,7 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
                        .replace("/run/z8-storage-confirmed", f"{root}/released")
                        .replace("/etc/fstab", f"{root}/etc/fstab").replace("/etc/dracut.conf.d/", f"{root}/etc/")
                        .replace("/boot/z8-initrd", f"{root}/boot/z8-initrd").replace("/boot/initrd", f"{root}/boot/initrd")
+                       .replace("/etc/xrdp/", f"{root}/etc/xrdp/")
                        .replace("/dev/tty", f"{root}/tty").replace("/usr/bin/fio", f"{fake_bin}/fio"))
     # The installer's file names the FIT and both P4618 halves, never the running system or Ventoy, which
     # are USB disks as well. The last column is what udev reports as ID_SERIAL.
@@ -255,6 +258,53 @@ esac
         assert image.read_text() == whole and saved.read_text() == "installed\n"
     (fake_bin / "udevadm").unlink()
     (fake_bin / "findmnt").unlink()
+
+    # The remote desktop listens on this machine only, and its session stays off the local desktop's bus.
+    remote, xrdp = root / "kit/remote", root / "etc/xrdp"
+    shutil.copytree(script.parents[1] / "remote", remote)
+    xrdp.mkdir()
+    (xrdp / "xrdp.ini").write_text("[Globals]\n;   port=3389\nport=3389\n[Xvnc]\nport=-1\n")
+    (xrdp / "startwm.sh").write_text(". ~/.profile\ntest -x /etc/X11/Xsession && exec /etc/X11/Xsession\nexec /bin/sh /etc/X11/Xsession\n")
+    stub(fake_bin / "ss", "echo listening")
+    for _ in range(2):
+        result = run("i2-xrdp", target=fixture)
+        assert result.returncode == 0 and "listening" in result.stdout, result.stdout + result.stderr
+        assert (xrdp / "xrdp.ini").read_text() == "[Globals]\n;   port=3389\nport=tcp://127.0.0.1:3389\n[Xvnc]\nport=-1\n"
+        assert (xrdp / "startwm.sh").read_text().splitlines()[1:3] == [
+            "unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR", "test -x /etc/X11/Xsession && exec /etc/X11/Xsession"]
+        assert (root / ".xsession").stat().st_mode & 0o777 == 0o700
+    (xrdp / "xrdp.ini").write_text("[Globals]\nport=3390\n")
+    result = run("i2-xrdp", target=fixture)
+    assert result.returncode == 2 and "another port line" in result.stdout, result.stdout
+
+    # Sunshine gets the verified package and sees the P1000 alone.
+    unit = "app-dev.lizardbyte.app.Sunshine.service"
+    gpu = root / f".config/systemd/user/{unit}.d/z8-gpu.conf"
+    stub(fake_bin / "curl", '[[ "$1 $2" == "-fL -o" ]]; echo package > "$3"')
+    result = run("i3-sunshine", target=fixture)
+    assert result.returncode == 2 and "no P1000" in result.stdout and "curl" not in result.stdout, result.stdout
+    (root / "gpus").write_text("Tesla V100-SXM2-16GB, GPU-abcd\nQuadro P1000, GPU-0123-ef\n")
+    result = run("i3-sunshine", target=fixture)
+    assert result.returncode == 1 and "FAILED" in result.stdout and "apt-get install" not in result.stdout and not gpu.exists(), result.stdout
+    good = hashlib.sha256(b"package\n").hexdigest()
+    fixture.write_text(re.sub(r'echo "[0-9a-f]{64}  \$data/\$package"', f'echo "{good}  $data/$package"', fixture.read_text())
+                       .replace("sleep 15", "sleep 0"))
+    normal_systemctl = (fake_bin / "systemctl").read_text()
+    result = run("i3-sunshine", target=fixture)
+    assert result.returncode == 0 and "Log in to Xfce" in result.stdout, result.stdout + result.stderr
+    assert gpu.read_text() == "[Service]\nEnvironment=CUDA_VISIBLE_DEVICES=GPU-0123-ef\n"
+    config = root / ".config/sunshine/sunshine.conf"
+    assert config.read_text() == (remote / "sunshine.conf.example").read_text()
+    assert unit in (root / ".config/autostart/z8-sunshine.desktop").read_text()
+    # With a desktop up it starts right away, and settings made since then stay.
+    config.write_text("mine\n")
+    stub(fake_bin / "systemctl", '[[ "$2" != show-environment ]] || echo DISPLAY=:0\n[[ "$2" != is-active ]] || { echo failed; exit 3; }')
+    result = run("i3-sunshine", target=fixture)
+    assert result.returncode == 3 and "Log in to Xfce" not in result.stdout and config.read_text() == "mine\n", result.stdout
+    (fake_bin / "systemctl").write_text(normal_systemctl)
+    (root / "systemctl.log").unlink()
+    for tool in ("curl", "ss"):
+        (fake_bin / tool).unlink()
 
     # The boot drive on USB stays out of the NVMe test.
     disks = ["/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme2n1"]

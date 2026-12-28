@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Sunshine on the P1000
+Comment=Xfce does not reach graphical-session.target, which would start the service by itself
+Exec=sh -c 'test -n "$XRDP_SESSION" || systemctl --user restart app-dev.lizardbyte.app.Sunshine.service'
+OnlyShowIn=XFCE;

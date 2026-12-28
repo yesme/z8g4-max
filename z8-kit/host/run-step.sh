@@ -41,7 +41,9 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i1-install                   In the Live session, run from Ventoy: install mdadm, check the imported file and release the installer
   i1-setup                     After the first boot, install the base packages, set the mount options and rebuild the initramfs
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
+  i2-xrdp                      Set up a separate remote Xfce desktop, reached through SSH
   i2-remote                    Check active networking and local SSH/xrdp listeners
+  i3-sunshine                  Set up Sunshine, which streams the desktop on the P1000 to Moonlight
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
   i4-status                    Collect pool, cold slices and boot journal, including failed units
   i4-cold-aging LOG_DIRECTORY  Test four empty cold disks with 72 GiB each and three overwrites
@@ -978,6 +980,20 @@ EOF
             bash host/cpu-power-limit.sh check
             bash host/cpu-power-limit.sh show
             ;;
+        i2-xrdp)
+            sudo apt-get update
+            sudo apt-get install -y xrdp xorgxrdp dbus-daemon
+            [[ -e "$HOME/.xsession" ]] || install -m 0700 remote/xsession.example "$HOME/.xsession"
+            # Only this machine reaches the port. Clients come through SSH.
+            sudo sed -i 's|^port=3389$|port=tcp://127.0.0.1:3389|' /etc/xrdp/xrdp.ini
+            grep -qxF 'port=tcp://127.0.0.1:3389' /etc/xrdp/xrdp.ini || fail '/etc/xrdp/xrdp.ini has another port line. Check it by hand.'
+            # The desktop at the machine and the remote one belong to the same user. Keep the remote one off its bus.
+            grep -q '^unset DBUS_SESSION_BUS_ADDRESS' /etc/xrdp/startwm.sh ||
+                sudo sed -i '\|^test -x /etc/X11/Xsession |i unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR' /etc/xrdp/startwm.sh
+            grep -q '^unset DBUS_SESSION_BUS_ADDRESS' /etc/xrdp/startwm.sh || fail '/etc/xrdp/startwm.sh has changed. Check it by hand.'
+            sudo systemctl restart xrdp-sesman.service xrdp.service
+            sudo ss -ltnp 'sport = :3389'
+            ;;
         i2-remote)
             hostnamectl --static
             nmcli device status
@@ -986,6 +1002,35 @@ EOF
             systemctl status ssh.socket xrdp.service --no-pager || result=$?
             sudo ss -ltnp '( sport = :22 or sport = :3389 )'
             return "$result"
+            ;;
+        i3-sunshine)
+            # The V100s encode as well, and CUDA lists the fastest card first. Sunshine sees the P1000 alone.
+            id=$(nvidia-smi --query-gpu=name,uuid --format=csv,noheader | sed -n 's/^Quadro P1000, //p') || id=''
+            [[ "$id" =~ ^GPU-[0-9a-f-]+$ ]] || fail 'nvidia-smi shows no P1000. Install the R580 driver and restart first: host/INSTALL.md.'
+            version=2026.914.233613
+            package=sunshine_$version-1+ubuntu26.04_amd64.deb
+            data=$(mktemp -d)
+            curl -fL -o "$data/$package" "https://github.com/SunshineStream/Sunshine/releases/download/v$version/$package"
+            echo "b8a8ceeeb2b3f30a18a994ad268c94e0c91170f33a864c7aad31eed927ad7d47  $data/$package" | sha256sum --check
+            sudo apt-get update
+            sudo apt-get install -y "$data/$package"
+            [[ -e "$HOME/.config/sunshine/sunshine.conf" ]] ||
+                install -D -m 0600 remote/sunshine.conf.example "$HOME/.config/sunshine/sunshine.conf"
+            name=app-dev.lizardbyte.app.Sunshine.service
+            install -d "$HOME/.config/systemd/user/$name.d"
+            printf '[Service]\nEnvironment=CUDA_VISIBLE_DEVICES=%s\n' "$id" > "$HOME/.config/systemd/user/$name.d/z8-gpu.conf"
+            install -D -m 0644 remote/sunshine-autostart.desktop.example "$HOME/.config/autostart/z8-sunshine.desktop"
+            systemctl --user daemon-reload
+            if systemctl --user show-environment | grep '^DISPLAY='; then
+                systemctl --user restart "$name"
+                # The service itself waits five seconds before it starts Sunshine.
+                sleep 15
+                journalctl --user -u "$name" -n 40 --no-pager
+                systemctl --user is-active "$name"
+            else
+                echo 'Log in to Xfce at the machine: Sunshine starts with that desktop.'
+            fi
+            echo "Then set its login at https://$(hostname -I | cut -d' ' -f1):47990"
             ;;
         i3-cuda)
             (( $# )) || set -- "$(all_v100s)"
@@ -1074,7 +1119,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
