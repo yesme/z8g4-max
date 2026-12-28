@@ -6,7 +6,7 @@
 
 I1 接两只 USB 设备。**三星 Portable SSD T3 250 GB（Ventoy）** 启动 `xubuntu-26.04.1-desktop-amd64.iso` 并存放安装 YAML，**三星 FIT 128 GB** 是引导盘的写入目标。T1–T5 的临时 Xubuntu 和验机记录留在 SanDisk CZ430 128 GB。按 [T5 交接步骤](FIRST-BOOT.md#2-t5-验算力坞) 保存记录并关机，拔下 SanDisk，再接 FIT。
 
-T5 通过后关机断电，断开 V100、七块 HC620 和 D4800X。保留 DDR4、PMem、P1000 和 P4618。优先接板载网口；还在用无线过渡时保留接好天线的 AX210。用 F9 选 Ventoy 的 UEFI 入口，在菜单选现有 Xubuntu 26.04.1 Desktop ISO。ISO 的 SHA-256 可在 Windows 用 `Get-FileHash -Algorithm SHA256` 核对。 [Xubuntu 26.04.1 ISO 与 SHA256SUMS](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/)
+T5 通过后关机，其余部件照接，V100、七块 HC620 和 D4800X 都不用拆。安装器按序列号认盘，只写 FIT 和 P4618。优先接板载网口；还在用无线过渡时保留接好天线的 AX210。用 F9 选 Ventoy 的 UEFI 入口，在菜单选现有 Xubuntu 26.04.1 Desktop ISO。ISO 的 SHA-256 可在 Windows 用 `Get-FileHash -Algorithm SHA256` 核对。 [Xubuntu 26.04.1 ISO 与 SHA256SUMS](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/)
 
 正式安装时，图形界面负责导入 YAML 和确认，Subiquity 把明确列出的磁盘动作交给 Curtin 创建阵列和文件系统。桌面安装器的 [#1210](https://github.com/canonical/ubuntu-desktop-provision/issues/1210) 涉及手动分区页找不到预建 md 阵列。I1 直接走自动安装，P4618 在这一阶段由安装器分区和组阵。 [桌面安装器导入配置](https://ubuntu.com/desktop/docs/en/latest/tutorial/install-ubuntu-desktop/#type-of-installation) · [Subiquity RAID 配置](https://canonical-subiquity.readthedocs-hosted.com/en/latest/howto/configure-storage.html#raid)
 
@@ -39,7 +39,7 @@ bash host/run-step.sh i1-prepare
 
 ### 挂载 Ventoy 与保存 Live 日志
 
-Ventoy 1.1.18 起可在由它启动的 Linux Live 里重挂载 ISO 所在的数据分区。T1 进入 Live 就试读一次。先在 Thunar 侧栏点 Ventoy 大数据卷，确认能看到 ISO 和仓库副本。若侧栏无法打开，挂载 Ventoy 提供的 `/dev/mapper/VentoyPart`。
+Ventoy 1.1.18 起可在由它启动的 Linux Live 里重挂载 ISO 所在的数据分区。T1 进入 Live 就试读一次。先在 Thunar 侧栏点 Ventoy 大数据卷，确认能看到 ISO 和仓库副本。若侧栏无法打开，挂载 Ventoy 提供的 `/dev/mapper/VentoyPart`。本机 I1 时侧栏就打不开，用 `sudo mount -r /dev/mapper/VentoyPart /mnt` 只读挂上，安装步骤只需要读。要写日志回去时再按下面挂成可写。
 
 ```bash
 sudo udevadm trigger
@@ -78,27 +78,32 @@ fi
 4. 终端里的步骤看到导入的文件后，先核对它和准备好的那份逐字节一致，再列出将被清空的三块盘。核对型号和容量，输入 `ERASE` 才放行；输入别的就停下，可以重新执行。
 5. 回到图形界面，在 **Ready to install** 再确认后点 **Install**。这会重建 FIT 和两个 P4618 端点的分区表。需要重新导入时先重启到新的 Live 会话，再从 I1.3 开始，这样会重新经过放行前的等待点。 [按序列号匹配磁盘](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#disk-selection-extensions) · [桌面安装器的最终确认](https://ubuntu.com/desktop/docs/en/latest/tutorial/install-ubuntu-desktop/#ready-to-install)
 
-6. 安装配置设了 `shutdown: poweroff`。安装器完成并关机后拔下 **Ventoy**，FIT 留在原 USB 口。再开机进入装好的 Xubuntu Desktop。必要时从 F9 选择指向 FIT 的 UEFI 引导项。核当前有线连接。无线过渡时从 Xfce 网络图标重连，再执行 I1.4。
+6. 安装配置设了 `shutdown: poweroff`。安装器完成并关机后拔下 **Ventoy**，FIT 留在原 USB 口。再开机进入装好的 Xubuntu Desktop。必要时从 F9 选择指向 FIT 的 UEFI 引导项。第一次启动时 cloud-init 会在文字屏幕上打印 SSH 密钥指纹和字符图案，那不是报错；登录界面没跟着出来就等一会儿，或按 Ctrl+Alt+F7。核当前有线连接。无线过渡时从 Xfce 网络图标重连，再执行 I1.4。
 
 ### I1.4 核验 FIT 引导并做救援验证
 
-首启后在系统内核对以下信息。若缺 `mokutil` 或 `efibootmgr`，先执行 `sudo apt install mokutil efibootmgr`。更新内核前确保 ESP 和 `/boot` 实际指向 FIT 分区。
+登录后先取仓库、装 CPU 功耗上限，再跑 `i1-setup`。它结束时提示重启，重启后用 `i1-boot` 核对。
 
 ```bash
-findmnt /
-findmnt /boot
-findmnt /boot/efi
-uname -r
-test -d /sys/firmware/efi && echo 'UEFI boot'
-LC_ALL=C mokutil --sb-state  # SecureBoot disabled
-sudo efibootmgr -v
-sudo mdadm --detail --scan
-sudo mdadm --detail "$(findmnt -n -o SOURCE /)"
-cat /proc/mdstat
-hostnamectl --static
-id jackywang
-sudo xfs_info /
+sudo apt update
+sudo apt install -y openssh-server git
+git clone https://github.com/yesme/z8g4-max ~/workspace/z8g4-max
+cd ~/workspace/z8g4-max/z8-kit
+bash host/run-step.sh t1-power-limit
+bash host/run-step.sh i1-setup
+sudo reboot
 ```
+
+```bash
+cd ~/workspace/z8g4-max/z8-kit
+bash host/run-step.sh i1-boot
+```
+
+`i1-setup` 做三件事，可以重复执行：
+
+- **装基础软件包。** 包括 `mdadm`、SSH、微码、NVMe 与 UEFI 工具、Memtest86+。
+- **定稿挂载参数。** 按 [fstab 样例](fstab-boot.example)改 `/`、`/boot`、`/boot/efi` 三行的参数，设备标识和其他行保持安装器写的样子。新文件通过 `findmnt --verify` 才换上，原文件留在 `/etc/fstab.pre-z8-mounts`。
+- **重做 initramfs。** 把 `mdraid` 模块和 `nvme`、`raid0`、`xfs` 驱动写进 Dracut 的持久配置，供以后每次构建使用。新镜像先另存，查到 `mdadm` 和三个驱动都在里面才替换正在用的那份，原来的留在 `/boot/z8-initrd-<ABI>.pre-dracut`。 [Dracut 26.04 配置手册](https://manpages.ubuntu.com/manpages/resolute/man5/dracut.conf.5.html)
 
 首启应看到主机名 `jackywang-xubuntu-max`、用户 `jackywang`，md 阵列为两个成员、RAID0、512 KiB chunk，根卷为 `reflink=1,sunit=128,swidth=256`（4 KiB XFS 块）。 [Ubuntu 26.04 mkfs.xfs](https://manpages.ubuntu.com/manpages/resolute/man8/mkfs.xfs.8.html)
 
@@ -127,24 +132,9 @@ bash host/run-step.sh t1-power-limit
 
 [依据和实测](BURN-IN.md#cpu-拷机)
 
-### 首启后定稿挂载参数
+### 重启后核验与维修
 
-按 [全机挂载表](MOUNTS.md) 和 [fstab 样例](fstab-boot.example) 修改安装器写好的三行。保留实际文件系统 UUID 及其他行，完成 `findmnt --verify` 后更新 initramfs 和 GRUB。另在 `/etc/mdadm/mdadm.conf` 核对目标阵列 UUID，避免重复写入 ARRAY 项。将 `mdraid` 模块和 `nvme`、`raid0`、`xfs` 驱动写入 Dracut 的持久配置，供本次和以后构建 initramfs 使用。 [Dracut 26.04 配置手册](https://manpages.ubuntu.com/manpages/resolute/man5/dracut.conf.5.html)
-
-```bash
-sudo install -d /etc/dracut.conf.d
-printf '%s\n' 'add_dracutmodules+=" mdraid "' 'force_drivers+=" nvme raid0 xfs "' | \
-    sudo tee /etc/dracut.conf.d/51-z8-root.conf
-abi=$(uname -r)
-backup="/boot/z8-initrd-$abi.pre-dracut"
-if sudo test -s "$backup" || sudo cp -a -- "/boot/initrd.img-$abi" "$backup"; then
-    sudo dracut --force "/boot/initrd.img-$abi" "$abi" && sudo update-grub
-fi
-sudo lsinitrd -m "/boot/initrd.img-$abi" | grep -w mdraid
-sudo lsinitrd "/boot/initrd.img-$abi" | grep -E '(^|/)(mdadm|raid0\.ko|xfs\.ko|nvme\.ko)'
-```
-
-正常完成本节设置后可执行 `bash host/run-step.sh i1-boot`，一次保存当前 UEFI、FIT 分区、md 阵列、XFS 和当前 initramfs 的模块列表。第一次验证后再关机冷启一次，确认固件仍选中 FIT、三个常驻挂载点一致、两个 md 成员齐全。随后按 [FIT 救援手册](FIT-RECOVERY.md#i1-备好本机救援入口)装 Memtest86+、复制工具和 ISO、加入 GRUB 菜单，完成首份备份和外部副本。若首次引导即失败，从 Ventoy 启动 Xubuntu Live 做下方组装检查。FIT 救援菜单布置后也从 FIT 启动 Live 做一次同样的只读演练。
+`i1-boot` 一次保存当前 UEFI、FIT 分区、md 阵列、XFS 和当前 initramfs 的模块列表。第一次验证后再关机冷启一次，确认固件仍选中 FIT、三个常驻挂载点一致、两个 md 成员齐全。随后按 [FIT 救援手册](FIT-RECOVERY.md#i1-备好本机救援入口)装 Memtest86+、复制工具和 ISO、加入 GRUB 菜单，完成首份备份和外部副本。若首次引导即失败，从 Ventoy 启动 Xubuntu Live 做下方组装检查。FIT 救援菜单布置后也从 FIT 启动 Live 做一次同样的只读演练。
 
 留存 RAID、GPT、EFI、fstab、`mdadm.conf`、驱动和软件包清单。首启失败时从 Ventoy UEFI 启动同一份 Xubuntu Desktop ISO 并选择 Try Xubuntu。FIT 救援菜单配置完成后，可在 FIT 的 GRUB 菜单进入 Live 并执行同样的只读检查。根据安装记录核对两个 P4618 成员与 FIT 的现有 UUID。确认目标 md 未自动组装时，才用明确列出的两个成员只读组装。若 Live 缺少工具，按 [从 Live 离线装 mdadm](FIT-RECOVERY.md#从-live-离线装-mdadm)处理。`xfsprogs` 可从工具盘 `debs/` 补上。核对 `mdadm --detail` 后只读挂载根卷。已自动组装时复用该 md 设备。若更新后 initrd 损坏，按本页维修挂载方式先独立挂上 FIT 的 `/boot`，将 `z8-initrd-<ABI>.pre-dracut` 复制回对应的 `initrd.img-<ABI>`。以下占位符来自 I1 实测记录，不能照抄设备名。
 
@@ -172,14 +162,7 @@ sudo umount /mnt/z8root
 
 实际维修时，按根、`/boot`、ESP 的顺序挂载，再 bind-mount `/dev`、`/proc`、`/sys`、`/run` 并 chroot 检查；只有实际引导文件损坏时才重装引导。阵列成员失效按根备份重建。
 
-用本机控制台确认板载有线已连接；无线过渡时用 AX210。安装基础组件，然后按 [远程入口](../remote/README.md) 做 I2。先从另一台机器验 SSH 与 xrdp，之后才动显卡驱动。
-
-```bash
-sudo apt update
-sudo apt install mdadm xfsprogs nvme-cli numactl pciutils dmidecode \
-    smartmontools mokutil efibootmgr openssh-server tmux intel-microcode \
-    linux-firmware-intel-wireless git curl e2fsprogs
-```
+用本机控制台确认板载有线已连接；无线过渡时用 AX210。然后按 [远程入口](../remote/README.md) 做 I2。先从另一台机器验 SSH 与 xrdp，之后才动显卡驱动。
 
 ### 目录和实际存储
 

@@ -1,6 +1,6 @@
 # 文件系统挂载与验收
 
-适用于这台 Z8 G4 的 Xubuntu 26.04.1。I1 首启后填写 [fstab 样例](fstab-boot.example)；I4 用套件里的 systemd 单元挂模型卷与 `/data/other`。
+适用于这台 Z8 G4 的 Xubuntu 26.04.1。I1 首启后由 `i1-setup` 按 [fstab 样例](fstab-boot.example)改好；I4 用套件里的 systemd 单元挂模型卷与 `/data/other`。
 
 | 挂载点与设备 | 由谁管理 | 首装参数与原因 |
 |---|---|---|
@@ -21,15 +21,9 @@ FIT p3 是 24 GiB ext4 `Z8TOOLS`，p4 是 8 GiB ext4 `Z8RECOVERY`。两个卷平
 
 ## I1 核对 fstab 和 P4618 的 TRIM
 
-从已安装的系统执行。核对 FS UUID 和实际挂载。用 `sudoedit /etc/fstab` 合并样例中的三行，保持现有设备标识、其他行和根先于 `/boot`、`/boot/efi` 的顺序。完成后按 I1 更新 initramfs/GRUB，重启检查。
+三行参数由 [`i1-setup`](INSTALL.md#i14-核验-fit-引导并做救援验证) 写好，设备标识和其他行保持不变。重启后核对实际挂载：
 
 ```bash
-lsblk -o NAME,FSTYPE,UUID,PARTLABEL,MOUNTPOINTS
-sudo cp -a /etc/fstab /etc/fstab.pre-z8-mounts
-sudoedit /etc/fstab
-sudo findmnt --verify --verbose
-sudo systemctl daemon-reload
-# 以下在重启后检查。
 for mountpoint in / /boot /boot/efi; do
     findmnt -n -M "$mountpoint" -o TARGET,SOURCE,FSTYPE,OPTIONS
 done

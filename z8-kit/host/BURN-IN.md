@@ -2,7 +2,7 @@
 
 按 [上机操作顺序](FIRST-BOOT.md) 确认每轮接线和启动介质，再回本页执行 T1–T5 命令。T1 把 Xubuntu 26.04.1 装到可清空的 SanDisk U 盘，以便重启后继续使用显卡驱动与诊断工具。测试日志保存在 SanDisk，I1 前拔下留存。T3 配 PMem 专用测试卷，T4 查裸盘，HC620 与 D4800X 的数据池在 I4 创建。
 
-T1–T4 在主机独立运行时完成，槽 2/3 的直通卡未装、算力坞断电。T4 完成后关机接坞，T5 通过后关机断开 V100，再做正式安装。
+T1–T4 在主机独立运行时完成，槽 2/3 的直通卡未装、算力坞断电。T4 完成后关机接坞，T5 通过后关机做正式安装，V100 不用拆。
 
 ## T1. CPU、BIOS 与联网
 
@@ -50,7 +50,7 @@ Live 联网验证通过后，把临时系统装到 **可清空的 SanDisk Ultra 
 bash host/run-step.sh t1-cpu-prepare
 ```
 
-**先装 R580 再压测。** 临时系统默认用开源的 nouveau 驱动 P1000。本机实测它在关闭图形界面的瞬间让整机锁死，键盘灯都不再响应。装完临时系统后就按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 装 `nvidia-driver-580`，重启后 `lsmod | grep -E 'nvidia|nouveau'` 应只有 `nvidia` 一组；T5 只需复核。
+**先装 R580 再压测。** 临时系统默认用开源的 nouveau 驱动 P1000。装完临时系统后就按 [NVIDIA 显卡驱动安装步骤](INSTALL.md#安装并锁定-nvidia-显卡驱动) 装 `nvidia-driver-580`，重启后 `lsmod | grep -E 'nvidia|nouveau'` 应只有 `nvidia` 一组；T5 只需复核。
 
 **先抬风扇、压功耗，再加任何全核负载。** 2026-11-30 在本机实测，两个散热器都重涂过硅脂之后：
 

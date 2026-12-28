@@ -39,6 +39,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   t5-pinned [NODE0,NODE1 GPU-UUID,...]   Run interleaved DDR4 H-to-D on four V100s, by default from nodes 0,1
   i1-prepare                   With the FIT and the Ventoy disk plugged in, write the filled autoinstall.yaml and this kit to Ventoy
   i1-install                   In the Live session, run from Ventoy: install mdadm, check the imported file and release the installer
+  i1-setup                     After the first boot, install the base packages, set the mount options and rebuild the initramfs
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
   i2-remote                    Check active networking and local SSH/xrdp listeners
   i3-cuda [GPU-UUID,...]        Run P2P and all-reduce on the four V100s (also used at T5)
@@ -122,6 +123,17 @@ thermal_readings() {
     done < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
     (( !missing )) || echo 'Load the sensor driver with: sudo modprobe coretemp. Z8_THERMAL_GATE=off runs without the automatic stop.' >&2
     return "$missing"
+}
+
+# Print /etc/fstab with the options, dump and pass fields that host/fstab-boot.example gives the boot file
+# systems. Their devices and every other line stay as the installer wrote them.
+boot_fstab() {
+    awk '
+        NR == FNR { if ($1 ~ /^UUID=/) { fields[$2] = $3 " " $4 " " $5 " " $6; wanted++ }; next }
+        /^[[:space:]]*#/ || !($2 in fields) { print; next }
+        { print $1, $2, fields[$2]; found[$2]++ }
+        END { for (path in fields) if (found[path] != 1) exit 1; if (wanted != 3) exit 1 }
+    ' host/fstab-boot.example /etc/fstab
 }
 
 # Hold the CPU packages at one power level, now and after every boot. Without a level the saved one is
@@ -443,7 +455,7 @@ run_step() {
     local disk id node nodes="${1:-}" size duration count mode pid runner guard samples result=0 missing=0 speed speeds=''
     local cpu_count node_mib
     local -a selected_nodes found packages
-    local version package ventoy data mount text hash
+    local version package ventoy data mount text hash image name
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
@@ -921,6 +933,34 @@ EOF
             sudo touch /run/z8-storage-confirmed
             printf 'Released. Confirm in the installer window.\n'
             ;;
+        i1-setup)
+            # The SanDisk system and the Live session have another root file system.
+            [[ $(findmnt -nro FSTYPE -M / || true) == xfs ]] || fail 'Run this step in the installed system, started from the FIT.'
+            sudo apt-get update
+            sudo apt-get install -y mdadm xfsprogs nvme-cli numactl pciutils dmidecode smartmontools mokutil efibootmgr \
+                openssh-server tmux intel-microcode linux-firmware-intel-wireless git curl e2fsprogs memtest86+ gdisk ethtool
+            text=$(boot_fstab) || fail '/etc/fstab needs one line each for /, /boot and /boot/efi. Nothing changed.'
+            printf '%s\n' "$text" | sudo tee /etc/fstab.z8-new > /dev/null
+            sudo findmnt --verify --tab-file /etc/fstab.z8-new
+            [[ -e /etc/fstab.pre-z8-mounts ]] || sudo cp -a /etc/fstab /etc/fstab.pre-z8-mounts
+            sudo mv /etc/fstab.z8-new /etc/fstab
+            sudo systemctl daemon-reload
+            printf '%s\n' 'add_dracutmodules+=" mdraid "' 'force_drivers+=" nvme raid0 xfs "' |
+                sudo tee /etc/dracut.conf.d/51-z8-root.conf
+            # The new image replaces the one that started this system only after it was found complete.
+            version=$(uname -r)
+            image=/boot/initrd.img-$version
+            sudo dracut --force "/boot/z8-initrd-$version.new" "$version"
+            set +x
+            text=$(sudo lsinitrd "/boot/z8-initrd-$version.new")
+            for name in '^mdraid$' '/mdadm$' '/nvme\.ko' '/raid0\.ko' '/xfs\.ko'; do
+                grep -qE "$name" <<< "$text" || fail "The new initramfs has no match for $name. The old one stays in place."
+            done
+            sudo test -s "/boot/z8-initrd-$version.pre-dracut" || sudo cp -a "$image" "/boot/z8-initrd-$version.pre-dracut"
+            sudo mv "/boot/z8-initrd-$version.new" "$image"
+            sudo update-grub
+            echo 'Restart now: sudo reboot'
+            ;;
         i1-boot)
             [[ -d /sys/firmware/efi ]] || fail "UEFI firmware path unavailable."
             LC_ALL=C mokutil --sb-state
@@ -1034,7 +1074,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i2-remote|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift

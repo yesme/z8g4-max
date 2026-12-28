@@ -118,6 +118,8 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
                        .replace("/usr/local/libexec/", f"{root}/libexec/")
                        .replace(" /autoinstall.yaml", f" {root}/imported.yaml")
                        .replace("/run/z8-storage-confirmed", f"{root}/released")
+                       .replace("/etc/fstab", f"{root}/etc/fstab").replace("/etc/dracut.conf.d/", f"{root}/etc/")
+                       .replace("/boot/z8-initrd", f"{root}/boot/z8-initrd").replace("/boot/initrd", f"{root}/boot/initrd")
                        .replace("/dev/tty", f"{root}/tty").replace("/usr/bin/fio", f"{fake_bin}/fio"))
     # The installer's file names the FIT and both P4618 halves, never the running system or Ventoy, which
     # are USB disks as well. The last column is what udev reports as ID_SERIAL.
@@ -147,7 +149,8 @@ esac
     stub(fake_bin / "findmnt", f"""
 case "$*" in
     '-nro SOURCE /') echo /dev/sda2 ;;
-    '-nro FSTYPE /') cat "$Z8_FIXTURE/root-type" ;;
+    '-nro FSTYPE /'|'-nro FSTYPE -M /') cat "$Z8_FIXTURE/root-type" ;;
+    '--verify --tab-file {root}/etc/fstab.z8-new') [[ ! -e "$Z8_FIXTURE/bad-fstab" ]] ;;
     '-nro TARGET --source {root}/dev/sdb1') printf '%s\\n' '{root}/ventoy\\x20disk' ;;
     *) exit 1 ;;
 esac
@@ -208,6 +211,48 @@ esac
     assert "/dev/sdc /dev/nvme2n1 /dev/nvme0n1\n" in result.stdout, result.stdout
     assert (root / "umount.log").read_text() == "-- /media/old disk\n"
     assert (root / "autoinstall.yaml").stat().st_mode & 0o777 == 0o600
+
+    # The first boot's fstab, as the installer writes it, keeps its devices. A new initramfs replaces the
+    # running one only when it can assemble and mount the root file system.
+    (root / "etc").mkdir()
+    (root / "boot").mkdir()
+    (fixture_host / "fstab-boot.example").write_text(script.with_name("fstab-boot.example").read_text())
+    fstab, kernel = root / "etc/fstab", os.uname().release
+    image, saved = root / f"boot/initrd.img-{kernel}", root / f"boot/z8-initrd-{kernel}.pre-dracut"
+    image.write_text("installed\n")
+    stub(fake_bin / "dracut", '[[ "$1" == --force && "$3" == "$(uname -r)" ]]; cp "$Z8_FIXTURE/dracut-image" "$2"')
+    stub(fake_bin / "lsinitrd", 'cat "$1"')
+    stub(fake_bin / "update-grub", ":")
+    rows = ["# / was on /dev/md0 during curtin installation", "/dev/disk/by-id/md-uuid-1:2 / xfs defaults 0 1", "/dev/disk/by-uuid/2 /boot ext4 defaults 0 1",
+            "/dev/disk/by-uuid/3-4 /boot/efi vfat defaults 0 1", "tmpfs /scratch tmpfs size=1G 0 0"]
+    whole = "mdraid\n- 1 usr/sbin/mdadm\n- 1 drivers/nvme/host/nvme.ko.zst\n- 1 drivers/md/raid0.ko.zst\n- 1 fs/xfs/xfs.ko.zst\n"
+    installed = "\n".join(rows) + "\n"
+    fstab.write_text(installed)
+    (root / "dracut-image").write_text(whole)
+    result = run("i1-setup", target=fixture)
+    assert result.returncode == 2 and "in the installed system" in result.stdout and "apt-get" not in result.stdout, result.stdout
+    (root / "root-type").write_text("xfs\n")
+    fstab.write_text("\n".join(rows[:3]) + "\n")
+    result = run("i1-setup", target=fixture)
+    assert result.returncode == 2 and "Nothing changed" in result.stdout and len(fstab.read_text().splitlines()) == 3, result.stdout
+    fstab.write_text(installed)
+    (root / "bad-fstab").touch()
+    result = run("i1-setup", target=fixture)
+    assert result.returncode != 0 and fstab.read_text() == installed, result.stdout
+    (root / "bad-fstab").unlink()
+    (root / "dracut-image").write_text(whole.replace("raid0", "raid1"))
+    result = run("i1-setup", target=fixture)
+    assert result.returncode == 2 and "no match for /raid0" in result.stdout and image.read_text() == "installed\n", result.stdout
+    (root / "dracut-image").write_text(whole)
+    for _ in range(2):
+        result = run("i1-setup", target=fixture)
+        assert result.returncode == 0 and "Restart now" in result.stdout, result.stdout + result.stderr
+        assert fstab.read_text().splitlines() == [
+            rows[0], "/dev/disk/by-id/md-uuid-1:2 / xfs defaults,noatime,nodiscard 0 0",
+            "/dev/disk/by-uuid/2 /boot ext4 defaults,noatime,errors=remount-ro,X-fstrim.notrim 0 2",
+            "/dev/disk/by-uuid/3-4 /boot/efi vfat defaults,noatime,umask=0077,X-fstrim.notrim 0 2", rows[4]]
+        assert (root / "etc/fstab.pre-z8-mounts").read_text() == installed
+        assert image.read_text() == whole and saved.read_text() == "installed\n"
     (fake_bin / "udevadm").unlink()
     (fake_bin / "findmnt").unlink()
 
