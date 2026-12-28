@@ -79,11 +79,22 @@ RDP 客户端的电脑名填 Z8 的局域网地址，不在家时填 `tailscale 
 
 xrdp 在所有地址上监听，局域网里的机器可以直接连，所以挡在前面的只有系统密码，而这个账号有 `sudo` 权限。密码要够强，路由器不要把 3389 转发到外网。
 
+远程桌面里会弹出 `System policy prevents Wi-Fi scans` 要密码，因为远程会话不算本机会话。点 Cancel 不影响 Wi-Fi；嫌烦就放行这一项：
+
+```bash
+sudo tee /etc/polkit-1/rules.d/50-z8-wifi-scan.rules <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.NetworkManager.wifi.scan" && subject.user == "jackywang")
+        return polkit.Result.YES;
+});
+EOF
+```
+
 登录失败时看 `journalctl -u xrdp -u xrdp-sesman` 和 `~/.xsession-errors`。分别在本机 Xfce 已登录和未登录时测试一次。`bash host/run-step.sh i2-remote` 一次打印当前网络、SSH 配置校验、服务状态与本机的 22/3389 监听。
 
 ## Sunshine
 
-Sunshine 把 P1000 上的**本机** Xfce 桌面串流给 Moonlight。先装好 [R580 驱动](../host/INSTALL.md#安装并锁定-nvidia-显卡驱动)并重启，在本机登录 Xfce，再从 `z8-kit` 根运行（SSH 里也可以）：
+Sunshine 把 P1000 上的**本机** Xfce 桌面串流给 Moonlight。先装好 [R580 驱动](../host/INSTALL.md#安装并锁定-nvidia-显卡驱动)并重启，在本机登录 Xfce，再从 `z8-kit` 根运行（SSH 和远程桌面里也可以）：
 
 ```bash
 bash host/run-step.sh i3-sunshine

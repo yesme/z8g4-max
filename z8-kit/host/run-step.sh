@@ -1001,6 +1001,8 @@ EOF
             return "$result"
             ;;
         i3-sunshine)
+            # A terminal on the remote desktop lacks these two. SSH and the local desktop already have them.
+            export XDG_RUNTIME_DIR="/run/user/$UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID/bus"
             # The V100s encode as well, and CUDA lists the fastest card first. Sunshine sees the P1000 alone.
             id=$(nvidia-smi --query-gpu=name,uuid --format=csv,noheader | sed -n 's/^Quadro P1000, //p') || id=''
             [[ "$id" =~ ^GPU-[0-9a-f-]+$ ]] || fail 'nvidia-smi shows no P1000. Install the R580 driver and restart first: host/INSTALL.md.'
