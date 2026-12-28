@@ -265,6 +265,8 @@ bash host/run-step.sh i4-pmem
 sudo reboot
 ```
 
+**本机 2026-12-28 完成。** 重启后 `t3-kmem` 两路都是 `PASS`、`exit 0`，`/srv/pmem-model` 为 XFS、`dax=always`。
+
 它按 T3 起的名称找到四个 namespace，填好 `/etc/z8-storage/` 里的两份 env，装好脚本、单元、sysctl 和启动参数，然后挂上模型卷。这一步不格式化任何设备。慢内存从下一次开机起生效，所以要重启。重启后运行：
 
 ```bash
