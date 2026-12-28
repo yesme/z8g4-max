@@ -62,11 +62,11 @@
 
 ### I2 · 远程登录
 
-优先设板载有线开机联网，用对应 MAC 做 DHCP 保留；没有网线时暂用 AX210，验 SSH 公钥与 tmux。重启停在本机登录画面，从另一台机器确认可以 SSH。再验通过 SSH 隧道访问 xrdp 的独立 Xfce 会话。完成后记录实际主机地址与客户端 Host 项。 [SSH 与 xrdp](../remote/README.md)
+优先设板载有线开机联网，用对应 MAC 做 DHCP 保留；没有网线时暂用 AX210，验 SSH 公钥与 tmux，再装 Tailscale 供外出时连接。重启停在本机登录画面，从另一台机器确认可以 SSH。跑 `i2-xrdp`，再验通过 SSH 隧道访问 xrdp 的独立 Xfce 会话。完成后记录实际主机地址与客户端 Host 项。 [SSH、Tailscale 与 xrdp](../remote/README.md)
 
-### I3 · 驱动、串流与复接 V100
+### I3 · 驱动、串流与 V100 复测
 
-仅 P1000 时装正式系统的 R580，重启核 ABI、驱动与 SSH。先用 P1000 的本机 X11 桌面验 Sunshine/Moonlight 和编码会话，再关机断电接回 V100。固件启动后用 T5 的 UUID 对照四卡，从 SanDisk 复制 [T5 的 CUDA 验机工具](INSTALL.md#算力坞验收)，快速复测 CUDA/NCCL 和 NVLink，确认串流仍由 P1000 编码。HC620 与 D4800X 到 I4 再接。 [R580 和 I3 复接](INSTALL.md#安装并锁定-nvidia-显卡驱动) · [Sunshine](../remote/README.md#sunshine)
+四张 V100 保持接好。装正式系统的 R580，重启核 ABI、驱动与 SSH。跑 `i3-sunshine`，用 P1000 的本机 X11 桌面验 Sunshine/Moonlight 和编码会话。用 T5 的 UUID 对照四卡，从 SanDisk 复制 [T5 的 CUDA 验机工具](INSTALL.md#算力坞验收)，快速复测 CUDA/NCCL 和 NVLink。HC620 与 D4800X 到 I4 再接。 [R580 安装](INSTALL.md#安装并锁定-nvidia-显卡驱动) · [Sunshine](../remote/README.md#sunshine)
 
 ### I4 · PMem 复用、建数据池与冷启演练
 

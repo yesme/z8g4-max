@@ -37,19 +37,68 @@ ip -br address
 
 如果重启停在登录界面时 Wi-Fi 未连接，在本机打开 Xfce 的连接编辑器。家庭 WPA-PSK/SAE 网络在 `Wi-Fi Security` 中选择为所有用户保存密码，重新连接，再测试一次。这样密码由系统连接配置保存，开机时即可使用。有线连通并在登录界面确认 SSH 可用后，正常关机断电，拆下 AX210 和其蓝牙内部 USB 线，再用有线重验。若 DHCP 地址变了，把客户端 SSH 别名指向新的地址。
 
-用 `hostnamectl --static` 核 `jackywang-xubuntu-max`。执行 `sudo apt install openssh-server tmux`，用 `sudo sshd -t` 校验配置。Ubuntu 26.04 默认 socket 激活，执行 `sudo systemctl enable --now ssh.socket` 并用 `ss -ltn 'sport = :22'` 确认监听。用本机控制台把公钥放入 `jackywang` 的 `~/.ssh/authorized_keys`，以第二条 SSH 连接验证后再关闭密码登录。重启后先停在登录界面，从 Mac 验证当前网络与 SSH 能自行恢复。把 [SSH 样例](ssh_config.example)的 Host 块合并到客户端 `~/.ssh/config`，将各块的 `HostName` 填为保留 IP 或实际可解析的 LAN DNS 名。`ssh jackywang-xubuntu-max` 或 `ssh z8` 都使用登录用户 `jackywang`。RDP 和推理端口按需走 `ssh -NT z8-ports`。Linux 客户端访问编译农场用 `ssh -NT z8-build`，客户端的 18980、18983 分别转到 max 的 8980 和 8983。
+`i1-setup` 已装好 SSH 服务。在自己的电脑上放公钥，再开第二个终端确认不问密码就能登录：
+
+```bash
+ssh-copy-id jackywang@Z8的地址
+ssh jackywang@Z8的地址
+```
+
+公钥登录成功后，在 Z8 上关闭密码登录。这个文件排在安装器写的 `50-cloud-init.conf` 前面，先读到的值生效。保持当前连接，用新连接再验一次。 [sshd_config](https://manpages.ubuntu.com/manpages/resolute/man5/sshd_config.5.html)
+
+```bash
+echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-key-only.conf
+sudo sshd -t && sudo systemctl restart ssh
+```
+
+重启后先停在登录界面，从自己的电脑验证网络与 SSH 能自行恢复。把 [SSH 样例](ssh_config.example)的 Host 块合并到客户端 `~/.ssh/config`，`HostName` 填保留 IP 或 Tailscale 名称。`ssh z8` 登录，`ssh -NT z8-ports` 转发 RDP 和推理端口。Linux 客户端访问编译农场用 `ssh -NT z8-build`，客户端的 18980、18983 分别转到 max 的 8980 和 8983。
+
+## Tailscale
+
+不在家里时经 Tailscale 连这台机器。在 Z8 上安装，按打印的网址登录；自己的电脑装客户端并登录同一账号。 [Linux 安装](https://tailscale.com/kb/1031/install-linux)
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+tailscale ip -4
+```
+
+登录默认 180 天到期，到期后远程就断了。在管理页对这台机器选 `Disable key expiry`。SSH、xrdp 的 tunnel 和 Moonlight 都可以用 Tailscale 的地址。 [密钥到期](https://tailscale.com/kb/1028/key-expiry)
 
 ## xrdp
 
-`sudo apt install xrdp xorgxrdp dbus-daemon`。以 `jackywang` 复制 [`xsession.example`](xsession.example) 到 `~/.xsession` 并设 0700。合并 `/etc/xrdp/xrdp.ini` 的 `[Globals]` 中 `port=tcp://127.0.0.1:3389`，用 `man xrdp.ini` 核对当前版本语法，保留其余会话定义。用 `sudo systemctl restart xrdp`、`ss -ltnp` 和 `journalctl -u xrdp -u xrdp-sesman` 验证。若日志指出 TLS 私钥不可读，按本机证书权限和包说明配置 `xrdp` 服务用户。通过 tunnel 用 RDP 客户端连 `127.0.0.1:13389`，选择 Xorg、用户 `jackywang`。`xsession.example` 用 `dbus-run-session` 给远程 Xfce 启一条独立的 D-Bus 会话总线。同账户使用 xrdp 时，在 `/etc/xrdp/startwm.sh` 载入系统和用户 profile 的代码之后、执行 `/etc/X11/Xsession` 的分支之前加 `unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR`，避免 Xsession 向本机的共享用户总线发布远程 `DISPLAY` 和 `XAUTHORITY`。I2 分别在本机 Xfce 已登录和未登录时测试；I3 串流期间再起一条 RDP 会话，随后重启 Sunshine 并核其捕获源仍是本机 P1000。若仍冲突，记录 sesman 和 Xfce 日志；需要同时用两种图形入口时，为 xrdp 建独立图形用户。
+xrdp 给一个独立的远程 Xfce 桌面，本机停在登录界面时也能用。从 `z8-kit` 根运行：
 
-xrdp 与 SSH 配置完成后，从 `z8-kit` 根运行 `bash host/run-step.sh i2-remote`，一次打印当前网络、SSH 配置校验、服务状态与本机的 22/3389 监听。随后从另一台机器实际连 SSH 和 RDP。
+```bash
+bash host/run-step.sh i2-xrdp
+```
+
+它安装 xrdp，把 [`xsession.example`](xsession.example) 复制到 `~/.xsession`，让 3389 只在本机监听，并在 `/etc/xrdp/startwm.sh` 里清掉两个环境变量，避免远程桌面的 `DISPLAY` 传到本机桌面的用户总线。最后应打印 `127.0.0.1:3389` 的监听。
+
+在自己的电脑上开 tunnel，再用 RDP 客户端连 `127.0.0.1:13389`，选择 Xorg，用 `jackywang` 和系统密码登录：
+
+```bash
+ssh -NT -L 13389:127.0.0.1:3389 jackywang@Z8的地址
+```
+
+登录失败时看 `journalctl -u xrdp -u xrdp-sesman` 和 `~/.xsession-errors`。分别在本机 Xfce 已登录和未登录时测试一次。`bash host/run-step.sh i2-remote` 一次打印当前网络、SSH 配置校验、服务状态与本机的 22/3389 监听。
 
 ## Sunshine
 
-I3 用 Sunshine `v2026.914.233613` 的官方 Ubuntu 26.04 amd64 deb。该版带 Linux NVENC API 动态选择和 legacy preset 修复，配合 R580 使用。下载后与 release 的 SHA256 核对，执行 `sudo apt install ./sunshine_2026.914.233613-1+ubuntu26.04_amd64.deb`。若日志仍显示无法打开 NVENC，先用 xrdp 做独立 GUI 登录，并保存 Sunshine 与 P1000 编码器日志定位。 [官方发布资产](https://github.com/SunshineStream/Sunshine/releases/expanded_assets/v2026.914.233613) · [R580 NVENC 动态 API 修复](https://github.com/LizardByte/build-deps/pull/776) · [Sunshine 发布说明](https://app.lizardbyte.dev/2026-09-14-v2026.914.233613/)
+Sunshine 把 P1000 上的**本机** Xfce 桌面串流给 Moonlight。先装好 [R580 驱动](../host/INSTALL.md#安装并锁定-nvidia-显卡驱动)并重启，在本机登录 Xfce，再从 `z8-kit` 根运行（SSH 里也可以）：
 
-Sunshine 在 P1000 的**本机** Xfce/X11 会话运行，`xsession.example` 供 xrdp 独立桌面使用。将 [`sunshine.conf.example`](sunshine.conf.example) 的设置合并到当前用户的 Sunshine 配置。以 `jackywang` 在本机 Xfce 运行 `systemctl --user enable --now app-dev.lizardbyte.app.Sunshine.service`。按样例只公布 H.264，随后在 Web UI 设置凭证，只允许可信 LAN/VPN 访问所需端口。显示器或虚拟屏接 P1000，从 `xrandr` 和 Sunshine 日志找到实际已连接接口，按需填写 `output_name`。下面的命令分别在仅 P1000 和接回四张 V100 后执行。NVENC 支持矩阵列出 P1000 与 Tesla V100，测试时以实际编码 PID 和 GPU 为准。 [Sunshine 显示与编码配置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#output_name) · [NVIDIA NVENC 矩阵](https://developer.nvidia.com/video-encode-decode-support-matrix)
+```bash
+bash host/run-step.sh i3-sunshine
+```
+
+它下载 Sunshine `v2026.914.233613` 的官方 Ubuntu 26.04 包，核对 SHA-256 后安装，写入 [`sunshine.conf.example`](sunshine.conf.example)（只用 H.264），并让 Sunshine 只看到 P1000，因为 V100 也能编码，而 CUDA 默认把最快的卡排在第一。Xfce 不会激活该服务所等的 `graphical-session.target`，所以由 [自启动项](sunshine-autostart.desktop.example)在每次登录 Xfce 时启动它，xrdp 桌面除外。最后应打印 `active`。 [官方发布资产](https://github.com/SunshineStream/Sunshine/releases/expanded_assets/v2026.914.233613) · [CUDA 可见设备](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#env-vars) · [NVIDIA NVENC 矩阵](https://developer.nvidia.com/video-encode-decode-support-matrix)
+
+1. 浏览器打开步骤最后打印的 `https://…:47990`，接受自签名证书，设置用户名和密码。第一个打开的人就能设置，装好后马上做。
+2. Moonlight 里添加 Z8 的地址，把它显示的 PIN 填进网页的 PIN 页。
+3. Sunshine 只在本机已登录 Xfce 时可用；重启后停在登录界面时用 SSH 或 xrdp。
+4. P1000 要接着显示器或虚拟屏。画面不对时，从 `xrandr` 和 Sunshine 日志找到实际接口，填写 `output_name`。 [Sunshine 显示与编码配置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#output_name)
+
+核对编码会话和接口：
 
 ```bash
 nvidia-smi --query-gpu=index,name,uuid,pci.bus_id --format=csv
@@ -72,5 +121,3 @@ Section "Screen"
     Device "P1000"
 EndSection
 ```
-
-如果只选错**编码** GPU，用 `systemctl --user edit app-dev.lizardbyte.app.Sunshine.service` 为该服务增加 `[Service]` 和 `Environment=CUDA_VISIBLE_DEVICES=GPU-<P1000实际UUID>`，重启后复验 NVENC 会话归属。CUDA 设备 UUID 仅在 Sunshine 服务内应用。Linux X11 + NVENC 的配置不填 Windows 示例的 `adapter_name` 营销型号。若该构建仍选错编码器，按实际版本的 X11/CUDA 路径定位。 [CUDA 可见设备](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#env-vars) · [Sunshine Linux X11 实现](https://github.com/SunshineStream/Sunshine/blob/master/src/platform/linux/x11grab.cpp)
