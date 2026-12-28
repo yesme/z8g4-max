@@ -307,15 +307,11 @@ bash host/run-step.sh t5-cuda-build
 
 脚本安装 Docker、在同一 CUDA 镜像构建 P2P、NCCL、GPU Burn 和 pinned-copy，保存实际源码提交、可执行文件和用户态共享库。
 
-I3 在正式系统复测时，按[只读挂载 SanDisk 的方法](PMEM.md#i4-在正式系统复用-pmem)挂到 `/mnt/z8-burnin-usb`，再运行下面的命令。若临时系统用了其他用户名，把 `src` 路径里的 `jackywang` 换掉。复制成功后卸载并拔下 SanDisk。I3 快速复测通过后，将 `cuda-check/` 再写一份到 [FIT 工具盘](FIT-RECOVERY.md#离线工具和-i3-cuda-工具)。
+I3 在正式系统复测时插上 SanDisk，在文件管理器里点一下它的大分区来挂载，再运行下面的命令。第二条顺便留一份验机日志。复制完弹出并拔下 SanDisk，后面不再用它。I3 快速复测通过后，将 `cuda-check/` 再写一份到 [FIT 工具盘](FIT-RECOVERY.md#离线工具和-i3-cuda-工具)。
 
 ```bash
-src=/mnt/z8-burnin-usb/home/jackywang/z8-burnin/cuda-check
-mkdir -p "$HOME/z8-burnin"
-sudo test -x "$src/all_reduce_perf" &&
-    sudo cp -R -- "$src" "$HOME/z8-burnin/" &&
-    sudo chown -R "$(id -u):$(id -g)" "$HOME/z8-burnin/cuda-check" &&
-    sudo umount /mnt/z8-burnin-usb
+cp -a /run/media/jackywang/*/home/jackywang/z8-burnin/cuda-check ~/z8-burnin/
+cp -a /run/media/jackywang/*/home/jackywang/z8-burnin ~/z8-burnin-sandisk
 ```
 
 T5 和 I3 都在宿主从 `z8-kit` 根执行以下命令。日志里的 `ldd` 应没有 `not found`，`libcuda.so.1` 应来自宿主的 R580。用正式启动默认的内核参数测试，脚本自己找出四张 V100。`intel_iommu=off` 只用于 [PCIe 路径排查](BIOS.md#接坞后的-pcie-p2p)。T5 首轮 GPU Burn 和 [pinned DMA](PMEM.md#四卡-pinned-dma-验收)也用这个目录的产物。
@@ -323,6 +319,8 @@ T5 和 I3 都在宿主从 `z8-kit` 根执行以下命令。日志里的 `ldd` �
 ```bash
 bash host/run-step.sh i3-cuda
 ```
+
+**2026-12-28 正式系统复测通过。** `i3-cuda` exit 0，内核日志没有 Xid。`nccl-tests` 发现任何数据错误都以失败退出。
 
 脚本记录 NVLink 能力矩阵、链路状态和动态库来源，运行 P2P 带宽测试、四卡和六个两卡组合的 NCCL all-reduce 校验。四卡全互联的验收要求六对均显示 NVLink 可用且六对校验错误数为 0。某对无 NVLink 时保存实际拓扑，推理保持 `Z8_NVLINK_P2P=0`。
 

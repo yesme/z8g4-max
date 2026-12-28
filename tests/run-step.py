@@ -774,6 +774,25 @@ ata-HC620-1
     assert (root / "systemctl.log").read_text().splitlines() == ["daemon-reload", "enable z8-pmem-kmem.service"]
     (root / "systemctl.log").unlink()
 
+    # The installed system takes both halves over by name and formats nothing.
+    calls.unlink()
+    kept = {name: (root / "etc/z8-storage" / name) for name in ("pmem-model.env", "pmem-kmem.env")}
+    texts = {name: path.read_text() for name, path in kept.items()}
+    for path in kept.values():
+        path.unlink()
+    result = run("i4-pmem", target=fixture)
+    assert result.returncode == 2 and "in the installed system" in result.stdout and not calls.exists(), result.stdout
+    stub(fake_bin / "findmnt", "echo xfs")
+    shutil.rmtree(volume)
+    result = run("i4-pmem", target=fixture)
+    assert result.returncode == 0 and volume.is_dir(), result.stdout + result.stderr
+    assert {name: path.read_text() for name, path in kept.items()} == texts
+    assert calls.read_text().splitlines() == ["update-grub "], calls.read_text()
+    assert (root / "systemctl.log").read_text().splitlines() == [
+        "daemon-reload", "enable --now z8-pmem-model.service", "daemon-reload", "enable z8-pmem-kmem.service"]
+    (root / "systemctl.log").unlink()
+    stub(fake_bin / "findmnt", '[[ ! -e "$Z8_FIXTURE/unmounted" ]]')
+
     # Each node with CPUs gets the demotion check; the slow nodes have none.
     for node, cpus in enumerate(("0-25,52-77", "26-51,78-103", "", "")):
         (root / f"nodes/node{node}").mkdir(parents=True, exist_ok=True)

@@ -16,7 +16,7 @@ bash host/run-step.sh i1-recovery
 - **加 GRUB 菜单。** 用 [菜单片段](grub-fit-recovery.cfg.example)写 `/etc/grub.d/42_z8_recovery`，开机菜单停 5 秒，默认仍启动当前系统。
 - **开启元信息备份。** 安装备份脚本、每周定时器和 APT 钩子，写第一份备份和 boot 校验基线，再导出一份 `z8/z8-recovery-日期.tar` 到 Ventoy。
 
-拔掉 Ventoy 后重启，从菜单分别进入一次 **Z8 recovery** 和 Memtest86+。Live 中 `findmnt /cdrom` 应显示 loop 设备。用 `sudo losetup --list --output NAME,BACK-FILE` 找到该 ISO 的后端文件，再用 `lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS` 核对其所在分区为 `Z8TOOLS`。测试完正常重启，回正式系统。
+拔掉 Ventoy 后重启，从菜单分别进入一次 **Z8 recovery** 和 Memtest86+。Live 中 `findmnt /cdrom` 应显示 loop 设备。用 `sudo losetup --list --output NAME,BACK-FILE` 找到该 ISO 的后端文件，再用 `lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS` 核对其所在分区为 `Z8TOOLS`。测试完正常重启，回正式系统。2026-12-28 真机跑完 `i1-recovery`，并从菜单进过 Z8 recovery，都正常；Memtest86+ 还没从菜单试。
 
 ## 离线工具和 I3 CUDA 工具
 
