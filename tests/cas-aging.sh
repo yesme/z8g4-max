@@ -36,8 +36,11 @@ case $1 in
     status)
         slot=${2#hc620-}
         free=92
-        if [[ -e "$Z8_TEST/ready-$slot" ]] && (( $(< "$Z8_TEST/clock-$slot") < $(< "$Z8_TEST/ready-$slot") )); then free=41; fi
+        # Reclaim has stopped after the writes; only a message makes the zones free again.
+        if [[ -e "$Z8_TEST/ready-$slot" ]] && { [[ ! -e "$Z8_TEST/kicked-$slot" ]] ||
+            (( $(< "$Z8_TEST/clock-$slot") < $(< "$Z8_TEST/ready-$slot") )); }; then free=41; fi
         echo "0 1 zoned a b $free/92 cache" ;;
+    message) [[ "$2 $3 $4" =~ ^hc620-([0-3])\ 0\ reclaim$ ]] && touch "$Z8_TEST/kicked-${BASH_REMATCH[1]}" ;;
     *) exit 2 ;;
 esac
 EOF
@@ -68,6 +71,7 @@ if [[ "$*" == *--direct=1\ * ]]; then exit 0; fi
 [[ "$*" =~ /(seed|baseline|interleaved)-sata([0-3])\.json ]]
 phase=${BASH_REMATCH[1]} slot=${BASH_REMATCH[2]}
 clock="$Z8_TEST/clock-$slot"
+rm -f "$Z8_TEST/kicked-$slot"
 case $phase in
     seed) front=110; tail=5 ;;
     baseline) front=90; tail=10 ;;

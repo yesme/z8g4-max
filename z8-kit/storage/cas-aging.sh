@@ -195,6 +195,8 @@ wait_for_reclaim() {
             echo "FAIL: $phase sata$slot reclaim timed out ($free/$total cache zones free)" >&2
             return 1
         fi
+        # dm-zoned in Linux 7.0 can stop reclaiming for good when the writes end. This starts it again.
+        dmsetup message "hc620-$slot" 0 reclaim
         sleep 5
     done
 }
