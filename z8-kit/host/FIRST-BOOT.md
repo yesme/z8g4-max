@@ -56,9 +56,9 @@
 
 ### I1 · 正式系统
 
-1. T5 已关机并拔下 SanDisk，此时切断交流电。**断开四张 V100、七块 HC620 和 D4800X**。保留 P4618、P1000、DDR4 与 PMem；仅无线过渡时保留 AX210。USB 只接三星 T3（Ventoy）和三星 FIT。
+1. T5 已关机并拔下 SanDisk，其余部件照接，V100、HC620 和 D4800X 都不用拆。USB 只接三星 T3（Ventoy）和三星 FIT。
 2. **F9 → Ventoy UEFI → Xubuntu Desktop → Try Xubuntu**。接板载有线，或用 AX210 过渡联网，从 Ventoy 盘上的 `z8/z8-kit` 执行 `i1-install`，打开桌面安装器导入 `autoinstall.yaml`。核对列出的三块盘后输入 `ERASE` 放行，再在 GUI 确认写盘。安装器在 FIT 上创建 EFI 和 `/boot`，并在 P4618 上建 RAID0/XFS 根。
-3. 安装器完成并关机后拔掉 **Ventoy**，从 FIT 启动正式 Xubuntu Desktop。核 `/`、`/boot`、`/boot/efi` 的来源，定稿 fstab、Dracut 和 GRUB。T1 装在 SanDisk 上的功耗上限不会带过来，加任何全核负载之前先在正式系统[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。再做 FIT 冷启和只读救援演练。准备 [FIT 救援入口](FIT-RECOVERY.md#i1-备好本机救援入口)并运行首份 `sudo z8-recovery-backup --refresh-boot`，然后[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I1 详细命令](INSTALL.md#i1-安装-xubuntu-26041)
+3. 安装器完成并关机后拔掉 **Ventoy**，从 FIT 启动正式 Xubuntu Desktop。T1 装在 SanDisk 上的功耗上限不会带过来，加任何全核负载之前先在正式系统[重装一次](INSTALL.md#首启后先装-cpu-功耗上限)。再跑 `i1-setup` 装基础包、定稿 fstab 和 Dracut，重启后跑 `i1-boot` 核对。再做 FIT 冷启和只读救援演练。准备 [FIT 救援入口](FIT-RECOVERY.md#i1-备好本机救援入口)并运行首份 `sudo z8-recovery-backup --refresh-boot`，然后[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I1 详细命令](INSTALL.md#i1-安装-xubuntu-26041)
 
 ### I2 · 远程登录
 
