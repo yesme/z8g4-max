@@ -22,7 +22,7 @@ ip route show default
 
 用 `ethtool -P` 打印的有线 MAC 在路由器做 DHCP 地址保留。千兆板载口接通时预期 `Speed: 1000Mb/s`、`Duplex: Full`，按实际读数记录。mini 与 Mac 也各自检查实际协商速率。
 
-**没有网线时用 AX210 过渡。** 从 Xfce 面板连 Wi-Fi，再用下面的命令保存系统级连接；做 DHCP 保留时用 AX210 的实际永久 MAC。
+**没有网线时用 AX210 过渡。** 先加内核参数 `iommu=pt`，否则[关机可能卡住](../host/INSTALL.md#关机或重启卡住)。从 Xfce 面板连 Wi-Fi，再用下面的命令保存系统级连接；做 DHCP 保留时用 AX210 的实际永久 MAC。
 
 ```bash
 nmcli connection show --active
