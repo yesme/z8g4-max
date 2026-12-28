@@ -783,8 +783,9 @@ ata-HC620-1
     result = run("i4-pmem", target=fixture)
     assert result.returncode == 2 and "in the installed system" in result.stdout and not calls.exists(), result.stdout
     stub(fake_bin / "findmnt", "echo xfs")
+    shutil.rmtree(volume)
     result = run("i4-pmem", target=fixture)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0 and volume.is_dir(), result.stdout + result.stderr
     assert {name: path.read_text() for name, path in kept.items()} == texts
     assert calls.read_text().splitlines() == ["update-grub "], calls.read_text()
     assert (root / "systemctl.log").read_text().splitlines() == [

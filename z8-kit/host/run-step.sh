@@ -133,7 +133,7 @@ thermal_readings() {
 install_model_volume() {
     sed -e "s/^Z8_PMEM_FS0=.*/Z8_PMEM_FS0=$1/" -e "s/^Z8_PMEM_FS1=.*/Z8_PMEM_FS1=$2/" \
         host/pmem-model.env.example > "$HOME/z8-burnin/pmem-model.env"
-    sudo install -d -m 0755 /etc/z8-storage
+    sudo install -d -m 0755 /etc/z8-storage /srv/pmem-model
     sudo install -m 0600 "$HOME/z8-burnin/pmem-model.env" /etc/z8-storage/
     sudo install -m 0755 host/pmem-dax-stripe.sh host/pmem-device-wait.sh /usr/local/sbin/
     sudo install -m 0644 host/systemd/z8-pmem-model.service /etc/systemd/system/
