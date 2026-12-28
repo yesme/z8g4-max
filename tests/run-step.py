@@ -129,7 +129,7 @@ for i in "${!gpus[@]}"; do printf '\\tGPU %s: %s\\n' "$i" "$(cat "$Z8_FIXTURE/bu
     normal_disks = [("/dev/sda", 123010547712, "usb", "SanDisk_Ultra_Fit_1-0:0"), ("/dev/sdb", 250059350016, "usb", "Samsung_Portable_SSD_T3_2-0:0"),
                     ("/dev/sdc", 128320801792, "usb", "Samsung_Flash_Drive_FIT_3-0:0"), ("/dev/sdd", 0, "usb", "Card_Reader_4-0:0"),
                     ("/dev/sde", 14000519643136, "sata", "HC620_5"), ("/dev/pmem0", 277025390592, "", ""),
-                    ("/dev/nvme0n1", 3200631791616, "nvme", "INTEL_P4618_6-1_1"), ("/dev/nvme1n1", 1500301910016, "nvme", "INTEL_D4800X_7_1"),
+                    ("/dev/nvme0n1", 3200631791616, "nvme", "INTEL_P4618_6-1_1"), ("/dev/nvme1n1", 1500302958592, "nvme", "INTEL_D4800X_7_1"),
                     ("/dev/nvme2n1", 3200631791616, "nvme", "INTEL_P4618_6-2_1")]
 
     def attach(disks):
@@ -820,7 +820,7 @@ ata-HC620-1
 case "$*" in
     "-bdnro SIZE,ZONED -- "*HC620*) echo '14000519643136 host-managed' ;;
     "-bdnro SIZE,ZONED -- "*) echo '512110190592 none' ;;
-    "-dbnro PATH,SIZE,TRAN,TYPE") printf '/dev/nvme0n1 3200631791616 nvme disk\\n{optane} 1500301910016 nvme disk\\n' ;;
+    "-dbnro PATH,SIZE,TRAN,TYPE") printf '/dev/nvme0n1 3200631791616 nvme disk\\n{optane} 1500302958592 nvme disk\\n' ;;
     "-dnro SERIAL -- "*) echo OPTANE1 ;;
     "-dno MODEL -- "*) echo 'INTEL SSD D4800X' ;;
     "-dno PATH,SIZE,MODEL,SERIAL -- "*) echo "DISK ${{!#}}" ;;

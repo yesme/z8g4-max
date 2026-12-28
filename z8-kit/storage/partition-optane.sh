@@ -20,7 +20,7 @@ refuse() {
     $(lsblk -dno SERIAL -- "$disk") == "$serial" ]] || refuse 'model or serial differs from T4'
 bytes=$(sudo blockdev --getsize64 "$disk")
 [[ "$bytes" =~ ^[0-9]{13}$ ]] || refuse 'unexpected capacity'
-[[ "$bytes" == 1500301910016 ]] || refuse 'expected the 1.5 TB D4800X namespace (1500301910016 bytes)'
+[[ "$bytes" == 1500302958592 ]] || refuse 'expected the 1.5 TB D4800X namespace (1500302958592 bytes)'
 mounts=$(lsblk -nr -o MOUNTPOINTS -- "$disk")
 [[ -z ${mounts//[[:space:]]/} ]] || refuse 'the disk or a child is mounted'
 children=$(lsblk -nr -o KNAME -- "$disk")

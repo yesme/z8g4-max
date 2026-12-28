@@ -1159,7 +1159,7 @@ EOF
                 [[ -z "${selected_nodes[node]:-}" ]] || fail "Two drives on SATA$node: ${selected_nodes[node]##*/} ${disk##*/}"
                 selected_nodes[node]=$disk
             done
-            mapfile -t found < <(disks | awk -F'\t' '$2 == 1500301910016 && $3 == "nvme" { print $1 }')
+            mapfile -t found < <(disks | awk -F'\t' '$2 == 1500302958592 && $3 == "nvme" { print $1 }')
             [[ ${#found[@]} == 1 ]] || fail "Expected one 1.5 TB D4800X, found ${#found[@]}: ${found[*]}"
             data=/dev/disk/by-id/nvme-$(disk_serial "${found[0]}")
             [[ $(readlink -f "$data") == "${found[0]}" ]] || fail "No stable name for ${found[0]}: $data"
@@ -1185,6 +1185,8 @@ EOF
             done | sudo tee /etc/z8-storage/hybrid.tsv
             sed "s|^Z8_OPTANE=.*|Z8_OPTANE=$data|" storage/storage.env.example | sudo tee /etc/z8-storage/storage.env
             sudo install -m 0755 storage/{z8-storage,z8-cold,z8-cold-scan,z8-cold-health} /usr/local/sbin/
+            # The copy from i1-recovery may expect another size of D4800X and leave its partition table out.
+            sudo install -m 0755 host/z8-recovery-backup.sh /usr/local/sbin/z8-recovery-backup
             sudo systemctl mask zfs-import-cache.service zfs-import-scan.service
             sudo install -m 0644 storage/systemd/{z8-dmzoned.service,z8-zpool.service,z8-cold.service,data-other.mount} \
                 storage/systemd/z8-cold-{scan.service,scan@.service,health.service,health.timer,selftest.service,selftest.timer} \
