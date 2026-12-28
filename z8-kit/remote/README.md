@@ -44,7 +44,7 @@ ssh-copy-id jackywang@Z8的地址
 ssh jackywang@Z8的地址
 ```
 
-公钥登录成功后，在 Z8 上关闭密码登录。这个文件排在安装器写的 `50-cloud-init.conf` 前面，先读到的值生效。保持当前连接，用新连接再验一次。 [sshd_config](https://manpages.ubuntu.com/manpages/resolute/man5/sshd_config.5.html)
+公钥登录成功后，在 Z8 上关闭密码登录。文件名以 `00-` 开头，排在同目录其他文件前面，先读到的值生效。保持当前连接，用新连接再验一次。 [sshd_config](https://manpages.ubuntu.com/manpages/resolute/man5/sshd_config.5.html)
 
 ```bash
 echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-key-only.conf
@@ -75,7 +75,14 @@ bash host/run-step.sh i2-xrdp
 
 它安装 xrdp，把 [`xsession.example`](xsession.example) 复制到 `~/.xsession`，让 3389 只在本机监听，并在 `/etc/xrdp/startwm.sh` 里清掉两个环境变量，避免远程桌面的 `DISPLAY` 传到本机桌面的用户总线。最后应打印 `127.0.0.1:3389` 的监听。
 
-在自己的电脑上开 tunnel，再用 RDP 客户端连 `127.0.0.1:13389`，选择 Xorg，用 `jackywang` 和系统密码登录：
+平板和手机经 Tailscale 连。在 Z8 上把 Tailscale 地址的 3389 转到本机的 xrdp，只有同一 tailnet 的设备能访问，重启后自动恢复。平板装 Tailscale 并登录同一账号，RDP 客户端的电脑名填 `tailscale ip -4` 打印的地址。 [Tailscale TCP 转发](https://tailscale.com/kb/1242/tailscale-serve)
+
+```bash
+sudo tailscale serve --bg --tcp=3389 tcp://127.0.0.1:3389
+tailscale serve status
+```
+
+电脑也可以这样连，或者开 SSH tunnel 后连 `127.0.0.1:13389`。都选择 Xorg，用 `jackywang` 和系统密码登录：
 
 ```bash
 ssh -NT -L 13389:127.0.0.1:3389 jackywang@Z8的地址
