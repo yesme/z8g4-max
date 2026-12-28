@@ -4,58 +4,19 @@ FIT 的 p1 FAT32 1 GiB 与 p2 ext4 8 GiB 分别挂 `/boot/efi`、`/boot`。p3 �
 
 ## I1 备好本机救援入口
 
-从装好的 Xubuntu 首启。确认 FIT 的 p1、p2 确实承载 EFI 和 `/boot`，p3、p4 在同一整盘上并带正确卷标。新盘由 I1 的 YAML 创建这两个分区。已有仅两分区的 FIT 要先从 Ventoy 启动，在未分配空间创建 p3、p4，保留 p1、p2。先留一份外部备份，再动分区表。
+从装好的 Xubuntu 启动，插上 Ventoy，从 `z8-kit` 根运行：
 
 ```bash
-findmnt -M /boot -o SOURCE,TARGET,FSTYPE
-findmnt -M /boot/efi -o SOURCE,TARGET,FSTYPE
-lsblk -o NAME,PKNAME,MODEL,SERIAL,SIZE,FSTYPE,LABEL,MOUNTPOINTS
-sudo apt install memtest86+ gdisk
-sudo install -d -m 0755 /etc/z8-storage
+bash host/run-step.sh i1-recovery
 ```
 
-将验证过 SHA-256 的 **同一份** `xubuntu-26.04.1-desktop-amd64.iso` 从 Ventoy 拷到 `Z8TOOLS`。这里是在正式系统里，Thunar 挂载的 Ventoy 路径用 `findmnt` 或文件管理器的位置栏照抄。`kit` 是当前仓库 `z8-kit` 的实际目录。以下在该目录运行，ISO 子目录按 Ventoy 上实际存放位置改。`autoinstall.yaml` 保存 I1 核实的磁盘序列号和获准留在 FIT 的登录密码散列。只复制按仓库模板生成的配置。
+它要求 Ventoy 上有 `xubuntu-26.04.1-desktop-amd64.iso` 和 `i1-prepare` 写的 `z8/autoinstall.yaml`，并只使用与 `/boot` 同盘的 `Z8TOOLS`。可以重复执行，每次做三件事：
 
-```bash
-(
-    set -euo pipefail
-    ventoy=/media/jackywang/REPLACE_VENTOY_LABEL
-    iso="$ventoy/REPLACE_ISO_DIRECTORY/xubuntu-26.04.1-desktop-amd64.iso"
-    tools=/mnt/z8-tools
-    test -f "$iso" && test -f "$ventoy/z8/autoinstall.yaml"
-    sudo install -d "$tools"
-    sudo mount -t ext4 -o noatime LABEL=Z8TOOLS "$tools"
-    trap 'sudo umount "$tools"' EXIT
-    sudo install -d "$tools"/{iso,debs,z8g4-max}
-    sudo cp -- "$iso" "$tools/iso/"
-    printf '%s  %s\n' \
-        0cd5160f72ae6b7a26be7a29248b60cbd579b9e6aa8fbd274e95264da0ade43d \
-        "$tools/iso/${iso##*/}" | sudo sha256sum --check --strict -
-    sudo install -m 0600 "$ventoy/z8/autoinstall.yaml" "$tools/autoinstall.yaml"
-    git -C .. archive HEAD | sudo tar -xf - -C "$tools/z8g4-max"
-    sudo sync -f "$tools"
-)
-```
+- **复制救援系统。** 把 ISO、`autoinstall.yaml` 和当前仓库提交写到 `Z8TOOLS`，重新挂载后按 [发布镜像的 SHA256SUMS](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/SHA256SUMS) 核对 ISO。`autoinstall.yaml` 含磁盘序列号和登录密码的散列，权限为 0600；API 密钥、SSH 私钥和 Wi-Fi 密码不复制。
+- **加 GRUB 菜单。** 用 [菜单片段](grub-fit-recovery.cfg.example)写 `/etc/grub.d/42_z8_recovery`，开机菜单停 5 秒，默认仍启动当前系统。
+- **开启元信息备份。** 安装备份脚本、每周定时器和 APT 钩子，写第一份备份和 boot 校验基线，再导出一份 `z8/z8-recovery-日期.tar` 到 Ventoy。
 
-脚本使用 [发布镜像的 SHA256SUMS](https://cdimage.ubuntu.com/xubuntu/releases/26.04.1/release/SHA256SUMS) 核对 FIT 上副本。仓库副本用 `git archive` 只复制选定提交的版本控制内容。API 密钥、SSH 私钥、已登录的 CLI 配置和 Wi-Fi 密码留在原有管理位置。放在 FIT 的安装文件只含 Ubuntu `identity.password` 的散列，其他凭证字段留空。
-
-从 `z8-kit` 根安装 GRUB 菜单片段。`42_z8_recovery` 与 GRUB 的 `40_custom` 同用一个生成机制，保留已有自定义项。这里设置 5 秒菜单，普通启动继续选择当前系统。
-
-```bash
-(
-    set -euo pipefail
-    printf '%s\n' GRUB_TIMEOUT_STYLE=menu GRUB_TIMEOUT=5 |
-        sudo tee /etc/default/grub.d/54-z8-fit-menu.cfg >/dev/null
-    { printf '%s\n' '#!/bin/sh' 'exec tail -n +3 "$0"'; cat host/grub-fit-recovery.cfg.example; } |
-        sudo tee /etc/grub.d/42_z8_recovery >/dev/null
-    sudo chmod 0755 /etc/grub.d/42_z8_recovery
-    sudo update-grub
-    sudo grub-script-check /boot/grub/grub.cfg
-    sudo grep -Ei 'menuentry.*(memtest|z8-fit-live)' /boot/grub/grub.cfg
-)
-```
-
-拔掉 Ventoy，从 FIT 分别进入一次 Memtest86+ 和 **Z8 recovery**。Live 中 `findmnt /cdrom` 应显示 loop 设备。用 `sudo losetup --list --output NAME,BACK-FILE` 找到该 ISO 的后端文件，再用 `lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS` 核对其所在分区为 `Z8TOOLS`。测试完正常重启，回正式系统。
+拔掉 Ventoy 后重启，从菜单分别进入一次 **Z8 recovery** 和 Memtest86+。Live 中 `findmnt /cdrom` 应显示 loop 设备。用 `sudo losetup --list --output NAME,BACK-FILE` 找到该 ISO 的后端文件，再用 `lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS` 核对其所在分区为 `Z8TOOLS`。测试完正常重启，回正式系统。
 
 ## 离线工具和 I3 CUDA 工具
 
@@ -87,22 +48,7 @@ sudo umount /mnt/z8-tools
 
 ## 开启元信息备份
 
-I1 完成并验过本机 GRUB 后，用 `sudoedit /etc/z8-storage/recovery-notes.txt` 保存 F10 设置、DIMM 插槽和 D4800X 转接与改装记录。接着执行以下命令，创建第一份备份并建立 boot 校验基线。每周一 03:30 复核，由 `Persistent=true` 补执行关机时错过的任务。日志在系统 journal。
-
-```bash
-(
-    set -e
-    sudo install -m 0755 host/z8-recovery-backup.sh /usr/local/sbin/z8-recovery-backup
-    sudo install -m 0755 host/inventory.sh /usr/local/sbin/z8-inventory
-    sudo install -m 0644 host/systemd/z8-recovery-backup.{service,timer} /etc/systemd/system/
-    sudo install -m 0644 host/99z8-fit-boot.example /etc/apt/apt.conf.d/99z8-fit-boot
-    sudo systemctl daemon-reload
-    sudo z8-recovery-backup --refresh-boot
-    sudo systemctl enable --now z8-recovery-backup.timer
-    systemctl list-timers z8-recovery-backup.timer
-    apt-config dump | grep -F '/usr/local/sbin/z8-recovery-backup --apt-'
-)
-```
+`i1-recovery` 已装好并写了第一份。每周一 03:30 复核，由 `Persistent=true` 补执行关机时错过的任务。日志在系统 journal。需要补充说明时写进 `/etc/z8-storage/recovery-notes.txt`，备份会带上它。
 
 模型上线后把 GGUF 的 revision 和校验值放 `/etc/z8-storage/model-manifest.txt`。I4、I5、I7 和每次改存储配置后，运行 `sudo z8-recovery-backup`。手工运行 `dracut`、`update-grub` 或修改引导文件后，验证可启动再用 `sudo z8-recovery-backup --refresh-boot` 认可新的基线。I4 的快照保存 D4800X 整盘 GPT、`/etc/z8-storage/cold-layout.json`、`hybrid.tsv` 和 `storage.env`，并采集已在线的 dm 表。冷库内容、裸索引和 checkpoint 属于可重建缓存。缺席时记录 D4800X 状态，其他元信息继续备份。
 
@@ -116,22 +62,7 @@ Ubuntu 26.04 的 Dracut 提供 `update-initramfs`，内核安装和移除会经 
 
 ### 每个阶段留一份到另一台机器
 
-I1 还未启用 SSH 时，先在正式系统中生成归档，写到已挂载 Ventoy 的 `z8/` 目录。用下一段导出命令，先把目录名改成实际挂载路径。将 Ventoy 拔下，在另一台机器保存这份归档。I2 配好 SSH 后可从客户端取回。
-
-```bash
-(
-    set -euo pipefail
-    umask 077
-    ventoy=/media/jackywang/REPLACE_VENTOY_LABEL
-    mountpoint -q "$ventoy"
-    mkdir -p "$ventoy/z8"
-    archive="$ventoy/z8/z8-recovery-$(date +%Y%m%d-%H%M%S).tar"
-    sudo /usr/local/sbin/z8-recovery-backup --stdout > "$archive.part"
-    tar -tf "$archive.part" >/dev/null
-    mv -- "$archive.part" "$archive"
-    sync -f "$ventoy"
-)
-```
+`i1-recovery` 写到 Ventoy 的归档就是第一份。把它再复制到另一台机器。
 
 I2 配好 SSH 后，在 `jackywang-xubuntu-max` 上用 `sudo visudo -f /etc/sudoers.d/z8-recovery-export` 安装这一条。该规则只授予 `jackywang` 无密码执行带精确参数 `--stdout` 的命令。文件由 root 持有，权限为 `0440`。保存后执行 `sudo visudo -c` 校验规则。
 

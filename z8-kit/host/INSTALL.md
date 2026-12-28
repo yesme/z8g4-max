@@ -134,7 +134,7 @@ bash host/run-step.sh t1-power-limit
 
 ### 重启后核验与维修
 
-`i1-boot` 一次保存当前 UEFI、FIT 分区、md 阵列、XFS 和当前 initramfs 的模块列表。第一次验证后再关机冷启一次，确认固件仍选中 FIT、三个常驻挂载点一致、两个 md 成员齐全。随后按 [FIT 救援手册](FIT-RECOVERY.md#i1-备好本机救援入口)装 Memtest86+、复制工具和 ISO、加入 GRUB 菜单，完成首份备份和外部副本。若首次引导即失败，从 Ventoy 启动 Xubuntu Live 做下方组装检查。FIT 救援菜单布置后也从 FIT 启动 Live 做一次同样的只读演练。
+`i1-boot` 一次保存当前 UEFI、FIT 分区、md 阵列、XFS 和当前 initramfs 的模块列表。第一次验证后再关机冷启一次，确认固件仍选中 FIT、三个常驻挂载点一致、两个 md 成员齐全。随后按 [FIT 救援手册](FIT-RECOVERY.md#i1-备好本机救援入口)运行 `i1-recovery`，它复制 ISO、加入 GRUB 菜单，完成首份备份和外部副本。若首次引导即失败，从 Ventoy 启动 Xubuntu Live 做下方组装检查。FIT 救援菜单布置后也从 FIT 启动 Live 做一次同样的只读演练。
 
 留存 RAID、GPT、EFI、fstab、`mdadm.conf`、驱动和软件包清单。首启失败时从 Ventoy UEFI 启动同一份 Xubuntu Desktop ISO 并选择 Try Xubuntu。FIT 救援菜单配置完成后，可在 FIT 的 GRUB 菜单进入 Live 并执行同样的只读检查。根据安装记录核对两个 P4618 成员与 FIT 的现有 UUID。确认目标 md 未自动组装时，才用明确列出的两个成员只读组装。若 Live 缺少工具，按 [从 Live 离线装 mdadm](FIT-RECOVERY.md#从-live-离线装-mdadm)处理。`xfsprogs` 可从工具盘 `debs/` 补上。核对 `mdadm --detail` 后只读挂载根卷。已自动组装时复用该 md 设备。若更新后 initrd 损坏，按本页维修挂载方式先独立挂上 FIT 的 `/boot`，将 `z8-initrd-<ABI>.pre-dracut` 复制回对应的 `initrd.img-<ABI>`。以下占位符来自 I1 实测记录，不能照抄设备名。
 
@@ -190,7 +190,7 @@ grep CMDLINE /etc/default/grub
 sudo reboot
 ```
 
-开机后用 `cat /proc/cmdline` 确认，再连续重启两次。换成有线并拔掉 AX210 后，可以删掉 `iommu=pt` 再测两次。
+开机后用 `cat /proc/cmdline` 确认，再连续重启两次。FIT 的救援菜单也带这个参数；从 Ventoy 启动 Live 时没有。换成有线并拔掉 AX210 后，可以删掉 `iommu=pt` 再测两次。
 
 再卡住时，下次重启前先让内核打印每一步，拍下最后一屏。屏幕出现 `Unmounted /oldroot.` 后，根文件系统已经卸载，可以长按电源。
 

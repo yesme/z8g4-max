@@ -107,6 +107,8 @@ bash host/run-step.sh i3-sunshine
 3. Sunshine 只在本机已登录 Xfce 时可用；重启后停在登录界面时用 SSH 或 xrdp。
 4. P1000 要接着显示器或虚拟屏。画面不对时，从 `xrandr` 和 Sunshine 日志找到实际接口，填写 `output_name`。 [Sunshine 显示与编码配置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#output_name)
 
+**待处理（2026-12-28）：** Moonlight 已能连接，但串流时 `nvidia-smi encodersessions` 五张卡都没有编码会话，目前按 CPU 编码使用。改用 P1000 时，先看下面日志里的 `Found H.264 encoder` 和 nvenc 报错。
+
 核对编码会话和接口：
 
 ```bash

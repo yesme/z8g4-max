@@ -41,6 +41,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i1-install                   In the Live session, run from Ventoy: install mdadm, check the imported file and release the installer
   i1-setup                     After the first boot, install the base packages, set the mount options and rebuild the initramfs
   i1-boot                      Collect FIT, md, XFS and Dracut boot evidence
+  i1-recovery                  With Ventoy attached: Live system, GRUB entry and first metadata backup on the FIT
   i2-xrdp                      Set up a separate remote Xfce desktop on port 3389
   i2-remote                    Check active networking and local SSH/xrdp listeners
   i3-sunshine                  Set up Sunshine, which streams the desktop on the P1000 to Moonlight
@@ -125,6 +126,29 @@ thermal_readings() {
     done < <(LC_ALL=C lscpu --online --parse=SOCKET | awk '/^[0-9]+$/' | sort -nu)
     (( !missing )) || echo 'Load the sensor driver with: sudo modprobe coretemp. Z8_THERMAL_GATE=off runs without the automatic stop.' >&2
     return "$missing"
+}
+
+# Ventoy's second partition carries this label; the first one holds the ISO files.
+ventoy_disk() {
+    local -a found=()
+    mapfile -t found < <(lsblk -nro PKNAME,LABEL | awk '$2 == "VTOYEFI" { print "/dev/" $1 }')
+    [[ ${#found[@]} == 1 ]] || fail "Expected one Ventoy disk, found ${#found[@]}."
+    printf '%s\n' "${found[0]}"
+}
+
+# Print where the first partition of Ventoy disk $1 is mounted, and mount it if it is not.
+ventoy_mount() {
+    local data mount
+    data=$(lsblk -nro PATH,PARTN "$1" | awk '$2 == 1 { print $1 }')
+    [[ -b "$data" ]] || fail "Cannot find the first partition of $1."
+    mount=$(findmnt -nro TARGET --source "$data" | head -n 1 || true)
+    if [[ -z "$mount" ]]; then
+        mount=/mnt/z8-ventoy
+        # set -e does not reach into a command substitution.
+        { sudo install -d "$mount" && sudo mount -o "uid=$(id -u),gid=$(id -g),umask=077" "$data" "$mount"; } ||
+            fail "Cannot mount $data."
+    fi
+    printf '%b\n' "$mount"
 }
 
 # Print /etc/fstab with the options, dump and pass fields that host/fstab-boot.example gives the boot file
@@ -861,22 +885,10 @@ EOF
         i1-prepare)
             (( $# == 0 )) || fail 'This step takes no arguments.'
             set +x
-            # Ventoy's second partition carries this label; the first one holds the ISO files.
-            found=()
-            mapfile -t found < <(lsblk -nro PKNAME,LABEL | awk '$2 == "VTOYEFI" { print "/dev/" $1 }')
-            [[ ${#found[@]} == 1 ]] || fail "Expected one Ventoy disk, found ${#found[@]}."
-            ventoy=${found[0]}
+            ventoy=$(ventoy_disk)
             names=$(install_targets "$ventoy")
             mapfile -t found <<< "$names"
-            data=$(lsblk -nro PATH,PARTN "$ventoy" | awk '$2 == 1 { print $1 }')
-            [[ -b "$data" ]] || fail "Cannot find the first partition of $ventoy."
-            mount=$(findmnt -nro TARGET --source "$data" | head -n 1 || true)
-            if [[ -z "$mount" ]]; then
-                mount=/mnt/z8-ventoy
-                sudo install -d "$mount"
-                sudo mount -o "uid=$(id -u),gid=$(id -g),umask=077" "$data" "$mount"
-            fi
-            mount=$(printf '%b' "$mount")
+            mount=$(ventoy_mount "$ventoy")
             # The new system starts with the login password of this one. Its hash stays out of the log.
             hash=$(sudo getent shadow "$(id -un)" | cut -d: -f2)
             [[ "$hash" == \$*\$*\$* ]] || fail "$(id -un) has no usable password hash on this system."
@@ -979,6 +991,57 @@ EOF
                 fail 'Install and enable z8-cpu-power-limit.service first: host/INSTALL.md, I1.4.'
             bash host/cpu-power-limit.sh check
             bash host/cpu-power-limit.sh show
+            ;;
+        i1-recovery)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            ventoy=$(ventoy_disk)
+            mount=$(ventoy_mount "$ventoy")
+            name=xubuntu-26.04.1-desktop-amd64.iso
+            image=$(find "$mount" -maxdepth 3 -name "$name" -print -quit)
+            [[ -n "$image" && -r "$mount/z8/autoinstall.yaml" ]] || fail "Ventoy needs $name and z8/autoinstall.yaml."
+            # The tools partition belongs to the disk that starts this system.
+            disk=$(lsblk -nro PKNAME "$(findmnt -nro SOURCE -M /boot)")
+            data=$(lsblk -nro PATH,LABEL "/dev/$disk" | awk '$2 == "Z8TOOLS" { print $1 }')
+            [[ -b "$data" ]] || fail "No Z8TOOLS partition on the boot disk /dev/$disk."
+            sudo install -d /mnt/z8-tools /etc/z8-storage /etc/default/grub.d
+            # An interrupted run or the file manager may have left it mounted.
+            if findmnt -S "$data"; then sudo umount "$data"; fi
+            sudo mount -t ext4 -o noatime "$data" /mnt/z8-tools
+            sudo install -d /mnt/z8-tools/iso /mnt/z8-tools/debs /mnt/z8-tools/z8g4-max
+            sudo cp -- "$image" "/mnt/z8-tools/iso/$name"
+            sudo install -m 0600 "$mount/z8/autoinstall.yaml" /mnt/z8-tools/autoinstall.yaml
+            git -C .. archive HEAD | sudo tar -xf - -C /mnt/z8-tools/z8g4-max
+            # Mounted again, the check reads the stick instead of the memory cache.
+            sudo umount /mnt/z8-tools
+            sudo mount -t ext4 -o ro "$data" /mnt/z8-tools
+            echo "0cd5160f72ae6b7a26be7a29248b60cbd579b9e6aa8fbd274e95264da0ade43d  /mnt/z8-tools/iso/$name" |
+                sudo sha256sum --check --strict - || result=$?
+            sudo umount /mnt/z8-tools
+            (( result == 0 )) || fail 'The ISO file on the FIT is damaged. Run this step again.'
+
+            printf '%s\n' GRUB_TIMEOUT_STYLE=menu GRUB_TIMEOUT=5 | sudo tee /etc/default/grub.d/54-z8-fit-menu.cfg
+            { printf '%s\n' '#!/bin/sh' "exec tail -n +3 \"\$0\""; cat host/grub-fit-recovery.cfg.example; } |
+                sudo tee /etc/grub.d/42_z8_recovery > /dev/null
+            sudo chmod 0755 /etc/grub.d/42_z8_recovery
+            sudo update-grub
+            sudo grub-script-check /boot/grub/grub.cfg
+            sudo grep -- '--id z8-fit-live' /boot/grub/grub.cfg
+
+            sudo install -m 0755 host/z8-recovery-backup.sh /usr/local/sbin/z8-recovery-backup
+            sudo install -m 0755 host/inventory.sh /usr/local/sbin/z8-inventory
+            sudo install -m 0644 host/systemd/z8-recovery-backup.{service,timer} /etc/systemd/system/
+            sudo install -m 0644 host/99z8-fit-boot.example /etc/apt/apt.conf.d/99z8-fit-boot
+            sudo systemctl daemon-reload
+            sudo /usr/local/sbin/z8-recovery-backup --refresh-boot
+            # One copy leaves the machine with Ventoy, whose files belong to this user.
+            text=$mount/z8/z8-recovery-$(date +%Y%m%d-%H%M%S).tar
+            # shellcheck disable=SC2024
+            sudo /usr/local/sbin/z8-recovery-backup --stdout > "$text.part"
+            tar -tf "$text.part" > /dev/null
+            mv -- "$text.part" "$text"
+            sync
+            sudo systemctl enable --now z8-recovery-backup.timer
+            printf 'Backup: %s\nUnplug Ventoy, restart and start "Z8 recovery" from the menu once.\n' "$text"
             ;;
         i2-xrdp)
             sudo apt-get update
@@ -1118,7 +1181,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
