@@ -135,6 +135,8 @@ test "$(findmnt -n -M /data/other -o SOURCE)" = z8data/other &&
 
 每月 scrub 的定时器和池的自动 TRIM 已由 `i4-disks` 打开。
 
+**本机 2026-12-29 通过。** 128 KiB 同步写 293 MB/s，每次 `fdatasync` 平均 0.36 ms、p99 0.69 ms。scrub 修复 0 B、0 错误，池 `ONLINE`。冷库 `32 active`。I4 完成。
+
 ### 缺盘停机恢复
 
 盘坏了才用到这一节，首装不做拔盘演练。停机换设备前从服务链停到 mapper，关机后动线：
@@ -198,12 +200,21 @@ sudo flock -n /run/lock/z8-cold-scan.lock /usr/local/sbin/z8-cold-scan sata0
 
 ## 5. I5 交给 Buildbarn
 
+**一步装好。** 从 `z8-kit` 目录依次运行：
+
+```bash
+bash host/run-step.sh i5-setup
+bash host/run-step.sh i5-buck2
+```
+
+`i5-setup` 完成 I5.1、I5.2 和 I5.3 的定时器，镜像的构建和下载最花时间。中断后可以直接重跑。`i5-buck2` 安装 Buck2 2026-11-15，把 [`buildbarn/example`](../buildbarn/example) 复制成两棵工作树：第一棵必须在 worker 上编译，第二棵必须命中缓存，最后打印 `PASS`。下面的分步命令用于升级、排错和全 XFS 回退。
+
 ### I5.1 软件、目录与单元准备
 
 主方案和全 XFS 回退从 `z8-kit` 根执行：
 
 ```bash
-sudo apt install docker.io docker-compose-v2 curl jsonnet jq sysstat
+sudo apt install docker.io docker-buildx docker-compose-v2 curl jsonnet jq sysstat
 sudo systemctl enable --now docker.service
 sudo install -d -m 0755 /opt/z8-kit /srv/buildbarn/tiered
 sudo install -m 0755 buildbarn/z8-buildbarn-check /usr/local/sbin/

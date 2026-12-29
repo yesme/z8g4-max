@@ -866,6 +866,64 @@ esac
         (fake_bin / tool).unlink()
     stub(fake_bin / "findmnt", '[[ ! -e "$Z8_FIXTURE/unmounted" ]]')
 
+    # The Buildbarn step stops before it installs anything while cold slices are missing. Then it waits for the
+    # cache itself before it starts the worker.
+    (root / "kit/buildbarn").symlink_to(script.parents[1] / "buildbarn")
+    text, build_step = fixture.read_text(), fixture_host / "build-step.sh"
+    for old, new in (("/opt/z8-kit", f"{root}/opt"), ("/run/z8-cold/", f"{root}/"),
+                     ("/srv/buildbarn", f"{root}/buildbarn"), ("/etc/z8-infer-cpu.env", f"{root}/etc/z8-infer-cpu.env")):
+        assert old in text, old
+        text = text.replace(old, new)
+    build_step.write_text(text)
+    order = root / "build.log"
+    record = 'printf "%s %s\\n" "${0##*/}" "$*" >> "$Z8_FIXTURE/build.log"\n'
+    for tool in ("systemctl", "curl", "xfs_io", "apt-get"):
+        stub(fake_bin / tool, record)
+    stub(fake_bin / "docker", record + '[[ "$1" != info ]] || echo "systemd 2"')
+    stub(fixture_host / "cpu-mode.sh", record)
+    (fixture_host / "cpu-layout.py").write_text(
+        "import pathlib, sys\npath = pathlib.Path(sys.argv[1])\npath.mkdir()\n"
+        "for name in ('z8build.slice', 'z8-infer-cpu.env', '10-z8-cpu.conf'):\n    (path / name).write_text(name)\n")
+    stub(root / "kit/storage/enable-cold-maintenance.sh", record)
+    for count in (24, 32):
+        (root / "cold-layout.json").write_text(json.dumps({"active": [f"slice-{n}" for n in range(count)]}))
+        result = run("i5-setup", target=build_step)
+        if count == 24:
+            assert result.returncode == 2 and "Start the 32 cold slices" in result.stdout and not order.exists(), result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = order.read_text().splitlines()
+    wanted = ["is-active z8-cpu-power-limit", "apt-get install -y docker.io docker-buildx docker-compose-v2", "build cache scheduler",
+              "pull runner-installer runner worker", "z8-cpu-mode restore", "extsize 2m", "restart z8-buildbarn.service", "/-/healthy",
+              "restart z8-buildbarn-worker.service", "enable-cold-maintenance.sh", "docker ps"]
+    found = [next(n for n, line in enumerate(lines) if want in line) for want in wanted]
+    assert found == sorted(found), order.read_text()
+    assert (root / "opt/buildbarn/compose.tiered.yaml").is_file() and (volume / "bb-hot-index").is_dir()
+    assert all((root / f"buildbarn/tiered/{name}/persistent_state").is_dir() for name in ("cs-hot", "cms", "ac"))
+    units = root / "etc/systemd/system"
+    for name in ("z8build.slice", "system.slice.d/10-z8-cpu.conf", "z8build.slice.d/10-z8-cpu.conf", "z8-infer.service",
+                 "z8-buildbarn.service", "z8-buildbarn-worker.service", "z8-buildbarn-worker.service.d/80-z8-cpu.conf"):
+        assert (units / name).is_file(), name
+    stub(fake_bin / "systemctl", 'echo "$*" >> "$Z8_FIXTURE/systemctl.log"')
+
+    # Buck2 has to use the worker for the first tree and the cache for the second.
+    stub(fake_bin / "curl", ":")
+    stub(fake_bin / "sha256sum", ":")
+    (root / "buck2").write_text("""#!/usr/bin/env bash
+case "$1" in
+    build) [[ -f platforms/executor.bzl ]] && printf '#!/bin/sh\\ntail -n 1 hello.cpp\\n' > result && chmod 755 result ;;
+    log) printf 'build\\troot//:hello (cxx)\\t%s\\tdigest\\n' "$(cat "$Z8_FIXTURE/${PWD##*/}")" ;;
+esac
+""")
+    stub(fake_bin / "zstd", 'cp "$Z8_FIXTURE/buck2" "${!#}"')
+    (root / "first").write_text("re(OSFamily=linux)")
+    for second, code in (("re(OSFamily=linux)", 2), ("cache", 0)):
+        (root / "second").write_text(second)
+        result = run("i5-buck2", target=build_step)
+        assert result.returncode == code and ("\nPASS: " in result.stdout) == (code == 0), result.stdout + result.stderr
+    assert (root / ".buckconfig.d/80-z8-farm.buckconfig").is_file()
+    for tool in ("curl", "xfs_io", "docker", "zstd", "sha256sum"):
+        (fake_bin / tool).unlink()
+
     # Each node with CPUs gets the demotion check; the slow nodes have none.
     for node, cpus in enumerate(("0-25,52-77", "26-51,78-103", "", "")):
         (root / f"nodes/node{node}").mkdir(parents=True, exist_ok=True)
