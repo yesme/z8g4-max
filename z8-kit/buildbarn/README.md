@@ -66,7 +66,7 @@ sudo docker compose -p z8-tiered -f compose.tiered.yaml logs --tail 100 cache
 sudo cat /run/z8-cold/cold-layout.json
 ```
 
-确认 cache 成功打开本轮授权的设备，检查 GetCapabilities、冷 CAS 上传/读取、CMS 拆分和 AC 命中。健康时 32 个分片和 64 个裸设备。少一块冷盘时 24 个分片和 48 个设备，已有对象可能未命中。I4 持续写未过线或全部冷盘不可用时用[全 XFS 回退](#全-xfs-回退)。
+确认 cache 成功打开本轮授权的设备，检查 GetCapabilities、冷 CAS 上传/读取、CMS 拆分和 AC 命中。健康时 32 个分片和 64 个裸设备。少一块冷盘时 24 个分片和 48 个设备，已有对象可能未命中。全部冷盘不可用时才用[全 XFS 回退](#全-xfs-回退)。
 
 ### 热 CS 索引的位置
 

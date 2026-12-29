@@ -100,6 +100,10 @@ mkdir -p ~/z8-burnin
 bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"
 ```
 
+**本机 2026-12-29 通过，`exit 0`。** 预写 519 秒，三遍覆盖为 350、354、353 秒，四盘合计约 875 MB/s，每盘约 219 MB/s；WD 给 14 TB 型号的最大持续速度是 [233 MB/s](https://gzhls.at/blob/ldb/c/2/a/2/4d09fe55fb3e0a0305c861986678cdab2d80.pdf)。缓存到 70% 占用前，SATA0–3 各写了 38.58、39.10、27.60、36.33 GiB。测完读内核计数，SATA0–3 的盘各写入 322、323、319、334 GiB，忙 1549–1564 秒，即 219–232 MB/s，一直在线速。比测试的 288 GiB 多出的部分与预写那遍多用的时间相符，说明空盘首次写入时有数据搬了两次。
+
+**编译缓存固定放硬盘。** 这两项测试只用来看速度是否正常，不达标时按盘查原因，不改放 P4618。下面的交错覆盖因此可以跳过，本机没有跑；真实负载的水位在 I5 用 `i5-cold-watermark` 记录。
+
 下一条命令模拟冷 CAS 轮转复用旧块。每片在块 8、9、10 的开头各选 16、8、4 GiB，即每盘 24 个窗口、224 GiB。第一遍逐窗口预写，第二遍在相同偏移逐窗口顺序覆盖，第三遍在原处按 4∶2∶1 做 24 路交错覆盖。四盘并行，每遍的窗口和字节数相同，每盘从数据缓存区全部空闲开始。三遍之间保留已写映射，三遍完成且缓存回落后只 discard 写过的窗口。两项合计每盘写入 `4 × 72 + 3 × 224 = 960 GiB`。 [Buildbarn 复用块的实现](https://github.com/buildbarn/bb-storage/blob/ca3d8b49a5/pkg/blobstore/local/block_device_backed_block_allocator.go#L177-L189)
 
 ```bash
@@ -108,7 +112,7 @@ bash host/run-step.sh i4-cold-interleaved "$HOME/z8-burnin"
 
 每盘在终端分别打印 `foreground_s`（fio 返回，含最终 fsync）、`reclaim_s`（随后等到 dm-zoned 报告全部可用缓存区空闲）和 `total_s`（两者之和）。`watermark-*.tsv` 每 5 秒采样。`interleaved-summary.tsv` 按盘列出两遍覆盖的三个时间、含回收吞吐、比值和最低空闲区数。等量写入时，`total_ratio = baseline_total_s / interleaved_total_s`；四盘分别达到 0.70 才通过。这个门槛是工程目标。单盘回收超过 900 秒会标失败，终端留下最后的空闲区数，日志保留已取得的前台时间。先查该盘水位、介质和温控。 [缓存增长策略](../buildbarn/README.md#冷库只写三个-new-块)
 
-通过后清零索引、建立空 checkpoint、启用已初始化分片。`reset all` 只用于首次或全量重建，整张索引分区约 848 GiB 会被清零，终端逐个报告。未达到门槛时先按盘看 `watermark.tsv` 与 NVMe 温控，必要时走[全 XFS 回退](../buildbarn/README.md#全-xfs-回退)。该回退和 `/data/other` 可以同时运行。
+测完清零索引、建立空 checkpoint、启用已初始化分片。`reset all` 只用于首次或全量重建，整张索引分区约 848 GiB 会被清零，终端逐个报告。未达到门槛时按盘看 `watermark.tsv` 与 NVMe 温控。四块冷盘都不可用时才用[全 XFS 回退](../buildbarn/README.md#全-xfs-回退)，它和 `/data/other` 可以同时运行。
 
 ```bash
 sudo z8-cold reset all
