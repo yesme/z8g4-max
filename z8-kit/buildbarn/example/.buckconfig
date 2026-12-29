@@ -1,0 +1,6 @@
+[cells]
+root = .
+prelude = prelude
+
+[build]
+execution_platforms = root//platforms:z8

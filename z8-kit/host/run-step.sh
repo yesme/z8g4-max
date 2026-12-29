@@ -51,6 +51,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i4-status                    Collect pool, cold slices and boot journal, including failed units
   i4-cold-aging LOG_DIRECTORY  Test four empty cold disks with 72 GiB each and three overwrites
   i4-cold-interleaved LOG_DIRECTORY  Compare serial and 24-way overwrites of the same seeded windows, including reclaim
+  i5-setup                     Install Docker and Buildbarn, split the CPUs, and start the cache and the Linux worker
+  i5-buck2                     Install Buck2 and build a small program on the worker, then once more from the cache
   i5-cold-watermark           Watch cold cache watermarks; Ctrl+C prints the minima (also used at I7)
   i5-worker tiered|xfs         Inspect the selected Buildbarn runner and CPU assignment
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
@@ -1234,6 +1236,82 @@ EOF
             [[ $# == 1 ]] || fail 'Supply an existing log directory.'
             sudo bash storage/cas-aging.sh interleaved "$1"
             ;;
+        i5-setup)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            sudo /usr/local/sbin/z8-cold check
+            [[ $(sudo jq '.active | length' /run/z8-cold/cold-layout.json) == 32 ]] || fail 'Start the 32 cold slices first: sudo z8-cold reset all'
+            findmnt -M "$volume" -t xfs -O dax=always
+            systemctl is-active z8-pmem-kmem.service
+            systemctl is-active z8-cpu-power-limit.service
+            hold_sudo
+            sudo apt-get update
+            sudo apt-get install -y docker.io docker-buildx docker-compose-v2 curl jq python3
+            sudo systemctl enable --now docker.service
+            text=$(sudo docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}')
+            [[ "$text" == 'systemd 2' ]] || fail "Docker must use systemd and cgroup v2, not $text."
+
+            sudo install -d -m 0755 /opt/z8-kit
+            sudo cp -a --no-preserve=ownership buildbarn /opt/z8-kit/
+            sudo install -m 0755 buildbarn/z8-buildbarn-check /usr/local/sbin/
+            found=(sudo docker compose --progress plain -f compose.tiered.yaml -f compose.worker.yaml)
+            (cd /opt/z8-kit/buildbarn && "${found[@]}" build cache scheduler)
+            (cd /opt/z8-kit/buildbarn && "${found[@]}" pull runner-installer runner worker)
+
+            # Six cores per socket are for inference. Until it runs, builds may use every CPU.
+            data=$(mktemp -d)/cpu-layout
+            python3 host/cpu-layout.py "$data"
+            sudo install -m 0644 "$data"/*.slice /etc/systemd/system/
+            sudo install -m 0644 "$data/z8-infer-cpu.env" /etc/z8-infer-cpu.env
+            for name in system user machine z8build; do
+                sudo install -Dm0644 "$data/10-z8-cpu.conf" "/etc/systemd/system/$name.slice.d/10-z8-cpu.conf"
+            done
+            sudo install -Dm0755 host/cpu-mode.sh /usr/local/libexec/z8-cpu-mode
+            sudo install -m 0644 host/cpu-isolation/z8-infer.service storage/systemd/z8-buildbarn{,-worker}.service /etc/systemd/system/
+            sudo install -Dm0644 buildbarn/worker-cpu-layout.conf.example /etc/systemd/system/z8-buildbarn-worker.service.d/80-z8-cpu.conf
+            sudo systemctl daemon-reload
+            sudo /usr/local/libexec/z8-cpu-mode restore
+
+            sudo install -d -m 0755 /srv/buildbarn/tiered/{cs-hot,cms,ac}/persistent_state "$volume/bb-hot-index"
+            sudo xfs_io -c 'extsize 2m' "$volume/bb-hot-index"
+            sudo systemctl enable z8-buildbarn.service z8-buildbarn-worker.service
+            sudo systemctl restart z8-buildbarn.service
+            # Docker opens the ports before the cache is ready, so ask the cache itself.
+            curl -fsS --retry 60 --retry-delay 2 --retry-all-errors -o /dev/null http://127.0.0.1:9980/-/healthy ||
+                { sudo journalctl -b -u z8-buildbarn.service --no-pager -n 40; fail 'The cache did not become ready.'; }
+            sudo systemctl restart z8-buildbarn-worker.service
+            sudo bash storage/enable-cold-maintenance.sh
+            sudo docker ps
+            ;;
+        i5-buck2)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            version=2026-11-15
+            image=buck2-x86_64-unknown-linux-gnu.zst
+            hash=51d209f834c3509bc83024bf4ede62cd907135e7b289b29ed69d763dcde67b04
+            data=$(mktemp -d)
+            sudo apt-get install -y curl zstd
+            curl -fL --retry 5 --retry-all-errors -o "$data/$image" "https://github.com/facebook/buck2/releases/download/$version/$image"
+            sha256sum -c <<< "$hash  $data/$image"
+            zstd -d "$data/$image" -o "$data/buck2"
+            install -Dm0755 "$data/buck2" "$HOME/.local/bin/buck2"
+            install -Dm0644 buildbarn/buck2-shared-worker.buckconfig "$HOME/.buckconfig.d/80-z8-farm.buckconfig"
+
+            # A new program each time, so that the first tree has to compile it.
+            cp -r buildbarn/example "$data/first"
+            cp buildbarn/linux-worker-executor.bzl.example "$data/first/platforms/executor.bzl"
+            echo "// $(date +%s%N)" >> "$data/first/hello.cpp"
+            cp -r "$data/first" "$data/second"
+            for name in first:re second:cache; do
+                cd "$data/${name%:*}"
+                "$HOME/.local/bin/buck2" build --remote-only --console simple --out ./result //:hello
+                ./result
+                text=$("$HOME/.local/bin/buck2" log what-ran)
+                printf '%s\n' "$text"
+                # The third column names the executor: re is the worker, cache is an earlier result.
+                [[ $(cut -f3 <<< "$text" | tail -n 1) == "${name#*:}"* ]] || fail "The ${name%:*} tree should have used ${name#*:}."
+                "$HOME/.local/bin/buck2" kill
+            done
+            echo 'PASS: the first tree built on the worker, the second took the result from the cache.'
+            ;;
         i5-cold-watermark)
             [[ $# == 0 ]] || fail 'This step takes no arguments.'
             sudo bash storage/cold-watermark.sh
@@ -1282,7 +1360,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift

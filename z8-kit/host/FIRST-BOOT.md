@@ -74,11 +74,11 @@
 
 1. 跑 `i4-pmem`，重启后跑 `t3-kmem`，确认 `/srv/pmem-model` 挂为 XFS DAX、两个 kmem 节点上线。PMem 已有的 goal、namespace 和 XFS 直接沿用。 [正式系统恢复 PMem](PMEM.md#i4-在正式系统复用-pmem)
 2. 跑 `bash host/run-step.sh i4-disks`，对照八块盘的表，输入 `ERASE`。它清空 D4800X 和七块 HC620 并建好全部分区、映射、ZFS 池和冷分片。`exit 0` 后重启，跑 `i4-status`。 [I4 磁盘](../storage/README.md#1-一步建好)
-3. 仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"`，看四盘的持续写速是否正常，再清零 32 个索引并启用分片。交错覆盖 `i4-cold-interleaved` 可选。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。编译缓存固定放硬盘，四块冷盘都不可用时才用全 XFS 回退。I4 配好后运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 覆写和 scrub](../storage/README.md#冷库连续覆写) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
+3. 仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"`，看四盘的持续写速是否正常，再清零 32 个索引并启用分片。交错覆盖 `i4-cold-interleaved` 可选。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。编译缓存固定放硬盘，四块冷盘都不可用时才用全 XFS 回退。I4 配好并重启正常后运行 `sudo z8-recovery-backup --refresh-boot`（`i4-pmem` 改过启动参数，FIT 上的校验值要跟着更新），并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 覆写和 scrub](../storage/README.md#冷库连续覆写) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
 
 ### I5 · Buildbarn 与 Buck2
 
-先确认两路 kmem 和 I4 确定的存储路径。装 Docker、复制配置与单元、建目录（含模型卷上的热 CS 索引目录），然后安装默认每路 6 核的 CPU slice 和 runner drop-in，最后启用存储、调度器、Linux worker。按 [I5.3](../storage/README.md#i53-损坏对象和定时扫描) 核坏对象处理、启用冷盘自检与取证定时器、记录首次全量构建的四盘水位。先在 max 验缓存读写和按需物化，再接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
+先跑 `bash host/run-step.sh i5-setup`，它装 Docker、构建并下载镜像、分 CPU，启动缓存、调度器和 Linux worker，并启用冷盘自检与取证定时器。再跑 `bash host/run-step.sh i5-buck2`，它装 Buck2，在 worker 上编译一个小程序，再从另一棵工作树命中缓存。首次全量构建时按 [I5.3](../storage/README.md#i53-损坏对象和定时扫描) 记录四盘水位。然后接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
 
 ### I6 · 正式推理和 CLI
 
