@@ -22,7 +22,7 @@
 | 内存 | 每路 258 GiB fsdax 合并成 2 MiB 条带、XFS DAX。每路剩余 devdax 分别转 kmem，启用冷页下沉和热点提升。默认推理绑定两路 DDR4，读取路由专家时交错分配新页（锁页档与 Xolotl 交错），默认每路 6 核，运行时 HT 伙伴留空，停服后全部归还 |
 | 存储 | SATA0–3 各用 24 GiB 写缓存，裸冷 CS 共 32 片、约 50.9 TiB；p5 是 848 GiB 裸索引。SATA4–6 各用 80 GiB 写缓存，组成约 25 TiB RAIDZ1；p9 约 213 GiB special，承载元数据、小块与 ZIL |
 | 构建 | max 热 CS 1,638 GiB 在 P4618，其 26 GiB 索引在 PMem 模型卷；冷分片 checkpoint 在 P4618。mini 热/冷 256/640 GiB，Mac 为 256/512 GiB，四块 CMR 到货后 Mac 冷层为 12 TiB。max 提供权威 AC/CAS 和唯一调度器，Linux 与 Darwin 由平台属性分流 |
-| 推理 | llama.cpp v1.0.0，ISTA 1017 IQ2_XXS + IQ4_NL Engram，四卡、单槽 128K f16 GPU KV、36 GiB GPU 专家缓存，全部专家另在主机内存留一份，按显存与工具闭环结果降档 |
+| 推理 | 目标模型改为 DeepSeek-V4.1-Flash-1214，正在实测 Maya v1.2.45 与 Maya-M 量化（[两步](z8-kit/inference/README.md#1214-实测maya)）。测完前保留旧方案：llama.cpp v1.0.0，ISTA 1017 IQ2_XXS + IQ4_NL Engram，四卡、单槽 128K f16 GPU KV、36 GiB GPU 专家缓存，全部专家另在主机内存留一份，按显存与工具闭环结果降档 |
 | 远程 | 板载有线为主，AX210 Wi-Fi 过渡，DHCP 保留、SSH/tmux，独立图形用 xrdp/Xfce，控制本机桌面用 P1000 的 X11/NVENC + Sunshine/Moonlight |
 
 T1–T5 确认二手硬件、实际枚举、起转和四卡 peer。I1 确认 FIT 冷启动可找到 RAID0，I4 确认裸冷库覆写和 ZFS 同步写，I5 确认 Buck2 缓存与物化，I6–I7 确认推理显存、工具闭环和实际混合负载。只有未通过的项目进入对应排查或回退。
