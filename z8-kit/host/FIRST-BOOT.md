@@ -74,7 +74,7 @@
 
 1. 跑 `i4-pmem`，重启后跑 `t3-kmem`，确认 `/srv/pmem-model` 挂为 XFS DAX、两个 kmem 节点上线。PMem 已有的 goal、namespace 和 XFS 直接沿用。 [正式系统恢复 PMem](PMEM.md#i4-在正式系统复用-pmem)
 2. 跑 `bash host/run-step.sh i4-disks`，对照八块盘的表，输入 `ERASE`。它清空 D4800X 和七块 HC620 并建好全部分区、映射、ZFS 池和冷分片。`exit 0` 后重启，跑 `i4-status`。 [I4 磁盘](../storage/README.md#1-一步建好)
-3. 仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"` 和 `bash host/run-step.sh i4-cold-interleaved "$HOME/z8-burnin"`，核对四盘已写窗口交错覆盖的含回收吞吐均达到各自顺序基线的 70%，再清零 32 个索引并启用分片。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。冷库持续写不达门槛可用全 XFS 回退。I4 配好后运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 覆写和 scrub](../storage/README.md#冷库连续覆写) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
+3. 仅在全新冷库首次初始化索引前跑 `bash host/run-step.sh i4-cold-aging "$HOME/z8-burnin"`，看四盘的持续写速是否正常，再清零 32 个索引并启用分片。交错覆盖 `i4-cold-interleaved` 可选。旧库复用或换盘走恢复流程。另对三盘 ZFS 做同步写和 scrub。编译缓存固定放硬盘，四块冷盘都不可用时才用全 XFS 回退。I4 配好后运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I4 覆写和 scrub](../storage/README.md#冷库连续覆写) · [全 XFS 回退](../buildbarn/README.md#全-xfs-回退)
 
 ### I5 · Buildbarn 与 Buck2
 
