@@ -55,6 +55,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i5-buck2                     Install Buck2 and build a small program on the worker, then once more from the cache
   i5-cold-watermark           Watch cold cache watermarks; Ctrl+C prints the minima (also used at I7)
   i5-worker tiered|xfs         Inspect the selected Buildbarn runner and CPU assignment
+  i6-maya-setup                Install CUDA 12 and Maya, build its DeepSeek engine, download 1214 Maya-M (338 GB)
+  i6-maya-bench                Run Maya's own speed test on the four V100s
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
@@ -517,6 +519,8 @@ run_step() {
     local -a selected_nodes found packages
     local version package ventoy data mount text hash image name
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
+    # Project Maya v1.2.45.
+    local maya="$HOME/project-maya" maya_commit=db0d0a23bd89298e04249e95fef00c9a44aa09bc gpus plan other
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
@@ -1336,6 +1340,41 @@ EOF
             sudo cat "/proc/$pid/cgroup"
             sudo grep '^Cpus_allowed_list:' "/proc/$pid/status"
             ;;
+        i6-maya-setup)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            findmnt -M "$volume" -t xfs -O dax=always
+            # Maya numbers the cards as nvidia-smi does. The P1000 stays with the desktop.
+            gpus=$(nvidia-smi --query-gpu=index,name --format=csv,noheader | sed -n 's/, .*V100.*//p' | paste -sd,)
+            [[ "$gpus" =~ ^[0-9]+(,[0-9]+){3}$ ]] || fail "Expected four V100s, found: ${gpus:-none}"
+            # CUDA 13 cannot compile for the V100. Ubuntu's own toolkit is CUDA 12.4 and brings the g++ 13 it accepts.
+            packages=(nvidia-cuda-toolkit g++ python3-venv curl git)
+            sudo apt-get update
+            plan=$(apt-get -s install --no-install-recommends "${packages[@]}")
+            # The toolkit has to use the installed 580 driver. A package of another branch would replace parts of it.
+            other=$(sed -nE 's/^Inst ((lib|linux-modules-|xserver-xorg-video-)?nvidia-[a-z0-9-]+-[0-9]{3})\b.*/\1/p' <<< "$plan" |
+                grep -v -- '-580$' || true)
+            [[ -z "$other" ]] || fail "Nothing installed. The CUDA toolkit would bring another NVIDIA driver branch: ${other//$'\n'/, }"
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+            if [[ $(git -C "$maya" rev-parse -q --verify HEAD 2>/dev/null || true) != "$maya_commit" ]]; then
+                [[ -d "$maya/.git" ]] || git init "$maya"
+                git -C "$maya" fetch --depth=1 https://github.com/mw00/project-maya.git "$maya_commit"
+                git -C "$maya" checkout --detach FETCH_HEAD
+            fi
+            sudo install -d -o "$(id -u)" -g "$(id -g)" "$volume/maya"
+            sudo xfs_io -c 'extsize 2m' "$volume/maya"
+            cd "$maya"
+            # Maya keeps what is done. A second run goes on where the first one stopped, the download too.
+            MAYA_UPDATE_CHECK=0 ./maya.sh --setup --yes --plain --model deepseek-1214-maya-m --gpus "$gpus" --no-vision \
+                --models-dir "$volume/maya" --download-model --no-start --port 18000
+            ;;
+        i6-maya-bench)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            cd "$maya"
+            MAYA_UPDATE_CHECK=0 ./maya.sh --bench || result=$?
+            nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv
+            kernel_events
+            return "$result"
+            ;;
         i6-probe)
             # Do not trace the caller’s arguments. The probe accepts endpoint overrides.
             set +x
@@ -1360,7 +1399,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift

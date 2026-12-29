@@ -1,4 +1,36 @@
-# DeepSeek-V4.1-Flash-1017 推理部署
+# DeepSeek-V4.1-Flash 推理部署
+
+**2026-12-29：目标模型改为 1214，引擎改测 Maya。** 本页“1214 实测”一节是当前要做的两步。其后各节是 1017 与 llama.cpp v1.0.0 的旧方案，实测有结果前留作备用，不要照着下载 1017。
+
+## 1214 实测（Maya）
+
+DeepSeek-V4.1-Flash-1214 在 2026-12-14 发布，Artificial Analysis 智能指数 40，在能本地部署的 Flash 模型里与 Ling 3.3 Flash（41）并列最高。 [1214 模型卡](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [智能指数](https://artificialanalysis.ai/models/deepseek-v4-1-flash)
+
+**引擎用 Project Maya v1.2.45。** 它原生支持 V100（CUDA 12），把最常用的专家放显存，其余由 CPU 从内存计算，Engram 表留在盘上按行读。它按显存加内存合计算容量，本机是 64 GB 加 192 GiB。 [Maya](https://github.com/mw00/project-maya) · [内存说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/MEMORY.md)
+
+**量化用 Maya-M。** 专家约 2.5 位（IQ3_XXS 与 IQ2_XXS），其余权重 Q8_0，需 172 GB 显存加内存。作者在 4,655 道题上测得保住原模型 99.0% 的分数，KL 散度 0.086。下载共 338 GB，其中 Engram 表 161 GB。 [Maya-M 模型卡](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF)
+
+```bash
+bash host/run-step.sh i6-maya-setup
+bash host/run-step.sh i6-maya-bench
+```
+
+第一步做这些事，都可重跑：
+
+1. 装 Ubuntu 26.04 自带的 `nvidia-cuda-toolkit`（CUDA 12.4，连带 g++ 13）。CUDA 13 不能给 V100 编译。安装前先模拟一遍，若会带入 580 以外的 NVIDIA 驱动分支就停下，什么都不装。
+2. 把 Maya 的 v1.2.45 提交取到 `~/project-maya`。
+3. 在模型卷建 `/srv/pmem-model/maya`，设 2 MiB 分配提示。
+4. 运行 Maya 自己的安装流程：只用四张 V100（P1000 留给桌面），编译 `maya-ds4`，用 curl 续传下载各文件并逐个核对大小与 SHA-256，生成配置但不启动服务。纯文本模式，不带视觉。
+
+第二步运行 Maya 自带的测速：三个问题的生成速度，以及 2K、8K 提示词的读入速度，结果写到 `~/project-maya/maya-bench.txt`。测速时 `z8-infer.service` 未启动，Maya 能用全部 CPU；编译农场应空闲。
+
+**没有人报告过四张 16 GB V100 跑 1214 的速度。** 最接近的几组：8 张 V100 共 176 GB 显存、专家基本全在显卡上，普通文本 45.5 tok/s；一张 32 GB 的 4080 加 64 核 EPYC 和 256 GB DDR4，Maya-M 54.3 tok/s；两张 R9700 加双路老 Xeon，Maya-M 30.7 tok/s。本机的数以 `i6-maya-bench` 为准。 [8×V100 报告](https://github.com/gngglobetech/video-10-benchmarks) · [Maya 实测表](https://github.com/mw00/project-maya/blob/v1.2.45/README.md#how-fast-is-it)
+
+这条路在 Ubuntu 26.04 的目录树里预演过：Maya 的检查认出四张 V100、CUDA 12.4 和 g++，`maya-ds4` 为 `sm_70` 编译通过。预演环境没有显卡，下载、装载和测速只能在本机验证。
+
+备选引擎：llama.cpp v1.2.0 能读任何 1214 GGUF，但在 V100 上最慢；VoltaXceed 自报六张 16 GB V100 约 100 tok/s，尚无独立验证。 [llama.cpp v1.2.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0) · [VoltaXceed](https://github.com/wjsghk7664/VoltaXceed)
+
+## 1017 与 llama.cpp 的旧方案
 
 I6 先启 **llama.cpp v1.0.0**。它用一套 ISTA 1017 权重提供 OpenAI 兼容 API，默认单槽 128K，双槽可选。Xolotl Buster 是同一套权重的单用户回退。1Cat 保留为有需求时的专项，原版 Strata 与 upstream vLLM 只保留支持范围的结论。 [llama.cpp v1.0.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.0.0) · [Xolotl Volta 路径](https://github.com/Indras-Mirror/Xolotl/blob/main/BUSTER.md)
 

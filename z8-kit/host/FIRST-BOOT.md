@@ -78,9 +78,11 @@
 
 ### I5 · Buildbarn 与 Buck2
 
-先跑 `bash host/run-step.sh i5-setup`，它装 Docker、构建并下载镜像、分 CPU，启动缓存、调度器和 Linux worker，并启用冷盘自检与取证定时器。再跑 `bash host/run-step.sh i5-buck2`，它装 Buck2，在 worker 上编译一个小程序，再从另一棵工作树命中缓存。首次全量构建时按 [I5.3](../storage/README.md#i53-损坏对象和定时扫描) 记录四盘水位。然后接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
+先跑 `bash host/run-step.sh i5-setup`，它装 Docker、构建并下载镜像、分 CPU，启动缓存、调度器和 Linux worker，并启用冷盘自检与取证定时器。再跑 `bash host/run-step.sh i5-buck2`，它装 Buck2，在 worker 上编译一个小程序，再从另一棵工作树命中缓存。两步在 2026-12-29 的正式系统上都以 exit 0 结束，第二棵工作树命中缓存。首次全量构建时按 [I5.3](../storage/README.md#i53-损坏对象和定时扫描) 记录四盘水位。然后接 mini、Mac，验证 Linux 与 Darwin 各有一个实际构建。使用全 XFS 回退时，从其独立目录和 Compose 项目启动。I5 验完运行 `sudo z8-recovery-backup` 并[取一份机器外备份](FIT-RECOVERY.md#每个阶段留一份到另一台机器)。 [I5 部署顺序](../storage/README.md#5-i5-交给-buildbarn) · [CPU 分核](CPU-PLACEMENT.md#生成并安装) · [Buck2 客户端](../buildbarn/README.md#buck2-客户端) · [mini 与 Mac](../buildbarn/EDGE.md)
 
 ### I6 · 正式推理和 CLI
+
+**目标模型改为 DeepSeek-V4.1-Flash-1214，先实测 Maya 引擎。** 跑 `bash host/run-step.sh i6-maya-setup`，它装 Ubuntu 自带的 CUDA 12.4 工具包，取 Maya v1.2.45，编译 V100 版引擎，把 Maya-M 量化（338 GB）下载到 PMem 模型卷并校验。中断后重跑同一条命令即可续传。再跑 `bash host/run-step.sh i6-maya-bench` 测速。测速有结果后再定服务和分核，下面一段是 1017 与 llama.cpp 的旧流程，留作备用。 [1214 实测](../inference/README.md#1214-实测maya)
 
 先验证模型卷来源与 DAX，把权重目录的属主设为 `jackywang`，再下载权重。在正式系统工作目录准备 llama.cpp 与 CUDA 用户态库，手动起服务跑探针和真实 harness 的 20 回合工具闭环。默认单槽 128K，显存不足按手册降档。只有明确需要并发才另验双槽。通过后写正式服务环境，使用 `z8-infer.service`，检查 API 真正就绪。各 harness 分别开工作树和 tmux；OMP/Pi/DSH 的官网 API 配置可独立验证。 [推理放行](../inference/README.md#i6-推理放行) · [启动服务](CPU-PLACEMENT.md#启停本地模型) · [CLI 与 DeepSeek API](../harness/README.md)
 

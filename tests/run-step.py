@@ -33,6 +33,8 @@ with TemporaryDirectory() as directory:
     stub(fake_bin / "nvidia-smi", """
 case "$*" in
     '--query-gpu=name,uuid --format=csv,noheader') cat "$Z8_FIXTURE/gpus" ;;
+    '--query-gpu=index,name --format=csv,noheader') cat "$Z8_FIXTURE/gpu-index" ;;
+    '--query-gpu=index,name,memory.used,memory.total --format=csv') echo gpu-memory ;;
     *--query-gpu=name,pci.bus_id*)
         printf '%s\n' 'Quadro P1000, 00000000:91:00.0, 99, N/A, [N/A], 1, 16, [N/A]' \
             'Tesla V100-SXM2-16GB, 00000000:3B:00.0, 61, 58, 291.50, 3, 8, 0' ;;
@@ -921,6 +923,64 @@ esac
         result = run("i5-buck2", target=build_step)
         assert result.returncode == code and ("\nPASS: " in result.stdout) == (code == 0), result.stdout + result.stderr
     assert (root / ".buckconfig.d/80-z8-farm.buckconfig").is_file()
+
+    # Maya gets the four V100s by their numbers, whichever number the P1000 has, and only beside the 580 driver.
+    maya, commit, v100 = root / "project-maya", "db0d0a23bd89298e04249e95fef00c9a44aa09bc", "Tesla V100-SXM2-16GB"
+    stub(fake_bin / "git", record + """
+case "${3:-}" in
+    rev-parse) cat "$Z8_FIXTURE/maya-head" 2>/dev/null || true ;;
+    checkout) cp "$Z8_FIXTURE/maya.sh" "$2/maya.sh" ;;
+esac
+[[ "$1" != init ]] || mkdir -p "$2/.git"
+""")
+    stub(root / "maya.sh", 'printf "maya.sh %s %s\\n" "$MAYA_UPDATE_CHECK" "$*" >> "$Z8_FIXTURE/build.log"\n'
+         'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
+    stub(fake_bin / "apt-get", record + '[[ "$1" != -s ]] || cat "$Z8_FIXTURE/apt-plan"')
+    source = "Ubuntu:26.04/resolute [amd64])"
+    plan = (f"Inst gcc-13 (13.4.0-10ubuntu1.1 {source}\nInst nvidia-firmware-580-580.196.11 (580.196.11-0ubuntu0.26.04.1 {source}\n"
+            f"Inst libnvidia-ml-dev (12.4.127~12.4.1-8 {source}\nInst nvidia-cuda-toolkit (12.4.131~12.4.1-8 {source}\n")
+    (root / "apt-plan").write_text(plan)
+    (root / "gpu-index").write_text(f"0, Quadro P1000\n1, {v100}\n2, {v100}\n3, {v100}\n")
+    order.unlink()
+    result = run("i6-maya-setup", target=build_step)
+    assert result.returncode == 2 and "Expected four V100s, found: 1,2,3" in result.stdout and not order.exists(), result.stdout
+    (root / "gpu-index").write_text(f"0, Quadro P1000\n1, {v100}\n2, {v100}\n3, {v100}\n4, {v100}\n")
+    (root / "unmounted").touch()
+    result = run("i6-maya-setup", target=build_step)
+    assert result.returncode != 0 and not order.exists(), result.stdout
+    (root / "unmounted").unlink()
+    (root / "apt-plan").write_text(plan + f"Inst nvidia-kernel-common-595 (595.112.13-0ubuntu0.26.04.1 {source}\n"
+                                   f"Inst libnvidia-compute-595 (595.112.13-0ubuntu0.26.04.1 {source}\n")
+    result = run("i6-maya-setup", target=build_step)
+    assert result.returncode == 2 and "driver branch: nvidia-kernel-common-595, libnvidia-compute-595" in result.stdout, result.stdout
+    assert "apt-get install -y" not in order.read_text() and not maya.exists(), order.read_text()
+    (root / "apt-plan").write_text(plan)
+    order.unlink()
+    result = run("i6-maya-setup", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines, packages = order.read_text().splitlines(), "--no-install-recommends nvidia-cuda-toolkit g++ python3-venv curl git"
+    wanted = ["apt-get update", f"apt-get -s install {packages}", f"apt-get install -y {packages}", f"git init {maya}",
+              f"git -C {maya} fetch --depth=1 https://github.com/mw00/project-maya.git {commit}",
+              f"git -C {maya} checkout --detach FETCH_HEAD", f"xfs_io -c extsize 2m {volume}/maya",
+              f"maya.sh 0 --setup --yes --plain --model deepseek-1214-maya-m --gpus 1,2,3,4 --no-vision "
+              f"--models-dir {volume}/maya --download-model --no-start --port 18000"]
+    assert [line for line in lines if line in wanted] == wanted, order.read_text()
+    assert (volume / "maya").is_dir()
+    # A second run keeps the checkout, and Maya's own exit status is the step's.
+    (root / "maya-head").write_text(commit + "\n")
+    (root / "maya-exit").write_text("3\n")
+    order.unlink()
+    result = run("i6-maya-setup", target=build_step)
+    assert result.returncode == 3 and not re.search(r"^git (init|.* fetch) ", order.read_text(), re.M), result.stdout + order.read_text()
+    order.unlink()
+    result = run("i6-maya-bench", target=build_step)
+    assert result.returncode == 3 and "gpu-memory\n+ kernel_events\n" in result.stdout, result.stdout
+    (root / "maya-exit").write_text("0\n")
+    result = run("i6-maya-bench", target=build_step)
+    assert result.returncode == 0 and order.read_text() == "maya.sh 0 --bench\n" * 2, result.stdout + order.read_text()
+    stub(fake_bin / "apt-get", record)
+    (fake_bin / "git").unlink()
+
     for tool in ("curl", "xfs_io", "docker", "zstd", "sha256sum"):
         (fake_bin / tool).unlink()
 
