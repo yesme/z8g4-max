@@ -82,7 +82,7 @@
 
 ### I6 · 正式推理和 CLI
 
-**目标模型改为 DeepSeek-V4.1-Flash-1214，先实测 Maya 引擎。** 在 tmux 里跑 `bash host/run-step.sh i6-maya-all`，它把下面几步连同多人压测一次跑完，中间不需要人。分开跑时，先跑 `bash host/run-step.sh i6-maya-setup`，它装 Ubuntu 自带的 CUDA 12.4 工具包，取 Maya v1.2.45，编译 V100 版引擎，把 Maya-M 量化（338 GB）下载到 PMem 模型卷并校验。中断后重跑同一条命令即可续传。再跑 `bash host/run-step.sh i6-maya-bench` 测速，它同时记下模型内存落在 DDR4 还是 PMem。然后跑 `bash host/run-step.sh i6-maya-calibrate` 让 Maya 自己调分卡方式和 CPU 线程数，再测一次。测速有结果后再定服务和分核，下面一段是 1017 与 llama.cpp 的旧流程，留作备用。 [1214 实测](../inference/README.md#1214-实测maya)
+**目标模型改为 DeepSeek-V4.1-Flash-1214，先实测 Maya 引擎。** 跑 `bash host/run-step.sh i6-maya-all`，它把下面几步连同多人压测一次跑完，中间不需要人，SSH 断了也接着跑。分开跑时，先跑 `bash host/run-step.sh i6-maya-setup`，它装 Ubuntu 自带的 CUDA 12.4 工具包，取 Maya v1.2.45，编译 V100 版引擎，把 Maya-M 量化（338 GB）下载到 PMem 模型卷并校验。中断后重跑同一条命令即可续传。再跑 `bash host/run-step.sh i6-maya-bench` 测速，它同时记下模型内存落在 DDR4 还是 PMem。然后跑 `bash host/run-step.sh i6-maya-calibrate` 让 Maya 自己调分卡方式和 CPU 线程数，再测一次。测速有结果后再定服务和分核，下面一段是 1017 与 llama.cpp 的旧流程，留作备用。 [1214 实测](../inference/README.md#1214-实测maya)
 
 先验证模型卷来源与 DAX，把权重目录的属主设为 `jackywang`，再下载权重。在正式系统工作目录准备 llama.cpp 与 CUDA 用户态库，手动起服务跑探针和真实 harness 的 20 回合工具闭环。默认单槽 128K，显存不足按手册降档。只有明确需要并发才另验双槽。通过后写正式服务环境，使用 `z8-infer.service`，检查 API 真正就绪。各 harness 分别开工作树和 tmux；OMP/Pi/DSH 的官网 API 配置可独立验证。 [推理放行](../inference/README.md#i6-推理放行) · [启动服务](CPU-PLACEMENT.md#启停本地模型) · [CLI 与 DeepSeek API](../harness/README.md)
 

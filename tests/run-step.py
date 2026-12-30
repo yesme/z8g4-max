@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import pty
 import re
 import shutil
 import signal
@@ -1020,12 +1021,8 @@ case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}
     assert result.returncode == 2 and "agent_bench" not in order.read_text(), result.stdout + order.read_text()
     (root / "server-dies").unlink()
 
-    # All of it in one go, only inside tmux: the speed test before and after the calibration, then the load test.
-    env.pop("TMUX", None)
+    # All of it in one go: the speed test before and after the calibration, then the load test.
     order.unlink()
-    result = run("i6-maya-all", target=build_step)
-    assert result.returncode == 2 and "inside tmux" in result.stdout and not order.exists(), result.stdout
-    env["TMUX"] = "/tmp/tmux-1000/default,1,0"
     (root / "maya-exit").write_text("3\n")
     result = run("i6-maya-all", target=build_step)
     assert result.returncode == 3 and "--bench" not in order.read_text(), result.stdout + order.read_text()
@@ -1038,7 +1035,23 @@ case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}
     assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 2", "--parallel 4"], stages
     assert "\nresult\nresult\n+ step=i6-maya-load\n" in result.stdout and "\n===== i6-maya-load at " in result.stdout, result.stdout
     assert "is-active z8-cpu-power-limit.service" in (root / "systemctl.log").read_text()
-    del env["TMUX"]
+    # A lost SSH connection closes the terminal in the middle: the run goes on to its end and keeps its log.
+    order.unlink()
+    child, terminal = pty.fork()
+    if child == 0:
+        os.execvpe("bash", ["bash", str(build_step), "i6-maya-all"], env)
+    seen = b""
+    while b"===== i6-maya-bench" not in seen:
+        seen += os.read(terminal, 4096)
+    os.close(terminal)
+    deadline = time.monotonic() + 30
+    while os.waitpid(child, os.WNOHANG) == (0, 0):
+        assert time.monotonic() < deadline, "the run did not end after the terminal had closed"
+        time.sleep(0.2)
+    stages = [line.split(" ", 2)[2].split(" --model")[0] for line in order.read_text().splitlines() if line.startswith("maya.sh ")]
+    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 2", "--parallel 4"], stages
+    logged = max(logs.glob("i6-maya-all-*.log"), key=lambda path: path.stat().st_mtime).read_text()
+    assert "\n===== i6-maya-load at " in logged and "\nFinished i6-maya-all: exit 0, " in logged, logged[-600:]
     stub(fake_bin / "apt-get", record)
     for tool in ("git", "pgrep", "numastat"):
         (fake_bin / tool).unlink()

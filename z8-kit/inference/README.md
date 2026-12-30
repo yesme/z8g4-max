@@ -10,14 +10,13 @@ DeepSeek-V4.1-Flash-1214 在 2026-12-14 发布，Artificial Analysis 智能指�
 
 **量化用 Maya-M。** 专家约 2.5 位（IQ3_XXS 与 IQ2_XXS），其余权重 Q8_0，需 172 GB 显存加内存。作者在 4,655 道题上测得保住原模型 99.0% 的分数，KL 散度 0.086。下载共 338 GB，其中 Engram 表 161 GB。 [Maya-M 模型卡](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF)
 
-**一条命令跑完，要在 tmux 里。** 终端关闭时 Maya 会像收到 Ctrl+C 一样停下，SSH 掉线就是这种情况。下载加测试要几个小时，中间不需要人。 [Maya 对终端关闭的处理](https://github.com/mw00/project-maya/blob/v1.2.45/maya.py#L9213-L9225)
+**一条命令跑完，SSH 断了也不停。** 下载加测试要几个小时，中间不需要人。终端关闭时 Maya 本来会像收到 Ctrl+C 一样停下，SSH 掉线就是这种情况；这一步让自己和它启动的所有程序忽略挂断信号，照常写日志。在 Ubuntu 26.04 的环境里试过：终端中途关闭，不加这层保护运行立刻结束，加了以后跑完全程。 [Maya 对终端关闭的处理](https://github.com/mw00/project-maya/blob/v1.2.45/maya.py#L9213-L9225)
 
 ```bash
-tmux new -s i6
 bash host/run-step.sh i6-maya-all
 ```
 
-断线后用 `tmux attach -t i6` 回来看。它先确认 CPU 限功率服务在运行，然后依次跑下面五步，哪一步失败就停在那一步。各步也可以单独重跑：
+开头打印日志路径，断线后用 `tail -f` 那个文件接着看。它先确认 CPU 限功率服务在运行，然后依次跑下面五步，哪一步失败就停在那一步。各步也可以单独重跑：
 
 ```bash
 bash host/run-step.sh i6-maya-setup
