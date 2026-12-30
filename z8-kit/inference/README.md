@@ -10,11 +10,21 @@ DeepSeek-V4.1-Flash-1214 在 2026-12-14 发布，Artificial Analysis 智能指�
 
 **量化用 Maya-M。** 专家约 2.5 位（IQ3_XXS 与 IQ2_XXS），其余权重 Q8_0，需 172 GB 显存加内存。作者在 4,655 道题上测得保住原模型 99.0% 的分数，KL 散度 0.086。下载共 338 GB，其中 Engram 表 161 GB。 [Maya-M 模型卡](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF)
 
+**一条命令跑完，要在 tmux 里。** 终端关闭时 Maya 会像收到 Ctrl+C 一样停下，SSH 掉线就是这种情况。下载加测试要几个小时，中间不需要人。 [Maya 对终端关闭的处理](https://github.com/mw00/project-maya/blob/v1.2.45/maya.py#L9213-L9225)
+
+```bash
+tmux new -s i6
+bash host/run-step.sh i6-maya-all
+```
+
+断线后用 `tmux attach -t i6` 回来看。它先确认 CPU 限功率服务在运行，然后依次跑下面五步，哪一步失败就停在那一步。各步也可以单独重跑：
+
 ```bash
 bash host/run-step.sh i6-maya-setup
 bash host/run-step.sh i6-maya-bench
 bash host/run-step.sh i6-maya-calibrate
 bash host/run-step.sh i6-maya-bench
+bash host/run-step.sh i6-maya-load
 ```
 
 第一步做这些事，都可重跑：
@@ -22,11 +32,13 @@ bash host/run-step.sh i6-maya-bench
 1. 装 Ubuntu 26.04 自带的 `nvidia-cuda-toolkit`（CUDA 12.4，连带 g++ 13）。CUDA 13 不能给 V100 编译。安装前先模拟一遍，若会带入 580 以外的 NVIDIA 驱动分支就停下，什么都不装。
 2. 把 Maya 的 v1.2.45 提交取到 `~/project-maya`。
 3. 在模型卷建 `/srv/pmem-model/maya`，设 2 MiB 分配提示。
-4. 运行 Maya 自己的安装流程：只用四张 V100（P1000 留给桌面），编译 `maya-ds4`，用 curl 续传下载各文件并逐个核对大小与 SHA-256，生成配置但不启动服务。纯文本模式，不带视觉。
+4. 运行 Maya 自己的安装流程：只用四张 V100（P1000 留给桌面），编译 `maya-ds4`，用 curl 续传下载各文件并逐个核对大小与 SHA-256，生成配置但不启动服务。纯文本模式，不带视觉，上下文每路 128K。
 
 第二步运行 Maya 自带的测速：三个问题的生成速度，以及 2K、8K 提示词的读入速度，结果写到 `~/project-maya/maya-bench.txt`。测速时 `z8-infer.service` 未启动，Maya 能用全部 CPU；编译农场应空闲。每次测速只启动一次引擎，先答一题热身，但显存里的热专家集合还没跟上对话，所以这个数偏保守。 [测速标准](https://github.com/mw00/project-maya/blob/v1.2.45/tools/maya_bench.py#L1-L13)
 
 第三步让 Maya 自己调两项只能在启动时定的设置：几张卡合算一层（`--tp`），以及 CPU 专家用多少线程。每种组合启动一次引擎，留下最快的，然后再测一次速作对比。 [校准做什么](https://github.com/mw00/project-maya/blob/v1.2.45/tools/calibrate_ds4_tp.py#L1-L20)
+
+最后一步是多人压测：先后用 2 个和 4 个并发槽启动服务，各让 Maya 自带的 4 个脚本化编程 Agent 跑 15 分钟，前 3 分钟算预热。它报告每路生成速度、首字等待和总吞吐，结果在 `~/project-maya/runs/`。这一步在没有显卡的环境里只验证了流程，没有对着真的服务跑过。 [压测说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/AGENT_BENCH.md)
 
 ### 内存落在哪里
 
@@ -42,7 +54,7 @@ Maya-M 要拷进内存的专家约 130 GB，每路约 65 GB，空闲的机器每
 按预期收益和把握排序，一次只动一项：
 
 1. **`i6-maya-calibrate`**，上面第三步。
-2. **多人并发。** `--parallel 2` 到 `4`，每路 128K；被挤出去的会话用 `MAYA_DS4_SLOT_KEEP=1` 保留，目录放模型卷。先对比 2 路和 4 路的每路速度与总吞吐。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
+2. **多人并发。** 按 `i6-maya-load` 的结果在 2 路和 4 路之间选；被挤出去的会话用 `MAYA_DS4_SLOT_KEEP=1` 保留，目录放模型卷。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
 3. **让同一层跨卡合算。** Maya 自家的 GGUF 默认分不成组，日志会写 `tensor parallel 2 -> 1`，四张卡各管一段层。`MAYA_DS4_TP_GGUF_UNEVEN=1` 允许按整块不均分来成组，本机四卡有 NVLink，值得对比读提示词和生成两项速度。 [设置说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
 4. **给专家拷贝预留 2 MiB 大页。** 在两个 DDR4 节点上预留后，拷贝一定落在 DDR4，锁页的地址翻译也少 512 倍。代价是这部分内存在预留期间别的程序用不了。 [大页池](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L13143-L13149)
 5. **换 Maya-S 对比。** 太慢时再试。S 与 M 的两个 Engram 分片是同一份文件，只需多下 S 的四个模型分片，约 149 GB。

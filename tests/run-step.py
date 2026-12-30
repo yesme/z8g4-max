@@ -934,7 +934,8 @@ esac
 [[ "$1" != init ]] || mkdir -p "$2/.git"
 """)
     stub(root / "maya.sh", 'printf "maya.sh %s %s\\n" "$MAYA_UPDATE_CHECK" "$*" >> "$Z8_FIXTURE/build.log"\n'
-         '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; sleep 1; }\n'
+         '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; echo result >> maya-bench-results.txt; sleep 1; }\n'
+         '[[ "$1" != --parallel || -e "$Z8_FIXTURE/server-dies" ]] || exec sleep 30\n'
          'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
     copied = "ds4: 9000 of the CPU lane's 9000 experts copied into RAM (128.0 GB, 2 NUMA parts) in 60.0 s"
     (root / "engine.log").write_text(f"ds4: loading\nds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n")
@@ -968,7 +969,7 @@ esac
               f"git -C {maya} fetch --depth=1 https://github.com/mw00/project-maya.git {commit}",
               f"git -C {maya} checkout --detach FETCH_HEAD", f"xfs_io -c extsize 2m {volume}/maya",
               f"maya.sh 0 --setup --yes --plain --model deepseek-1214-maya-m --gpus 1,2,3,4 --no-vision "
-              f"--models-dir {volume}/maya --download-model --no-start --port 18000"]
+              f"--models-dir {volume}/maya --context 131072 --download-model --no-start --port 18000"]
     assert [line for line in lines if line in wanted] == wanted, order.read_text()
     assert (volume / "maya").is_dir()
     # A second run keeps the checkout, and Maya's own exit status is the step's.
@@ -990,6 +991,54 @@ esac
     assert result.returncode == 0 and order.read_text() == "maya.sh 0 --bench\n" * 2, result.stdout + order.read_text()
     result = run("i6-maya-calibrate", target=build_step)
     assert result.returncode == 0 and order.read_text().endswith("maya.sh 0 --calibrate --no-start\n"), result.stdout
+
+    # The load test serves with each number of slots in turn, waits for an answer first, and stops the server again.
+    stub(fake_bin / "pgrep", "exit 1")
+    stub(fake_bin / "curl", record + """[[ ! -e "$Z8_FIXTURE/server-dies" ]] || exit 7
+case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}' ;; esac""")
+    (maya / ".venv/bin").mkdir(parents=True)
+    stub(maya / ".venv/bin/python", record + 'exit "$(cat "$Z8_FIXTURE/load-exit" 2>/dev/null || echo 0)"')
+    result = run("i6-maya-load", "9", target=build_step)
+    assert result.returncode == 2 and "from 1 to 8" in result.stdout, result.stdout
+    order.unlink()
+    result = run("i6-maya-load", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in order.read_text().splitlines() if not line.startswith("curl -fsS -m 10 ")]
+    assert len(lines) == 6 and [lines[0], lines[3]] == ["maya.sh 0 --parallel 2", "maya.sh 0 --parallel 4"], lines
+    asked = '"model":"deepseek-1214"'
+    assert all(asked in lines[n] and lines[n].endswith(" http://127.0.0.1:18000/v1/chat/completions") for n in (1, 4)), lines
+    wanted = "python tools/agent_bench.py run --url http://127.0.0.1:18000 --clients 4 --seed 42 --duration 900 --warmup 180"
+    assert all(lines[n].startswith(f"{wanted} --label p{slots} --out runs/p{slots}-") for n, slots in ((2, 2), (5, 4))), lines
+    assert not subprocess.run(["pgrep", "-f", f"{maya}/maya.sh"], capture_output=True).stdout, "a server was left running"
+    (root / "load-exit").write_text("1\n")
+    result = run("i6-maya-load", "4", target=build_step)
+    assert result.returncode == 2 and "The load test with 4 slots failed" in result.stdout, result.stdout
+    (root / "load-exit").unlink()
+    (root / "server-dies").touch()
+    order.unlink()
+    result = run("i6-maya-load", "2", target=build_step)
+    assert result.returncode == 2 and "agent_bench" not in order.read_text(), result.stdout + order.read_text()
+    (root / "server-dies").unlink()
+
+    # All of it in one go, only inside tmux: the speed test before and after the calibration, then the load test.
+    env.pop("TMUX", None)
+    order.unlink()
+    result = run("i6-maya-all", target=build_step)
+    assert result.returncode == 2 and "inside tmux" in result.stdout and not order.exists(), result.stdout
+    env["TMUX"] = "/tmp/tmux-1000/default,1,0"
+    (root / "maya-exit").write_text("3\n")
+    result = run("i6-maya-all", target=build_step)
+    assert result.returncode == 3 and "--bench" not in order.read_text(), result.stdout + order.read_text()
+    (root / "maya-exit").write_text("0\n")
+    (maya / "maya-bench-results.txt").unlink()
+    order.unlink()
+    result = run("i6-maya-all", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    stages = [line.split(" ", 2)[2].split(" --model")[0] for line in order.read_text().splitlines() if line.startswith("maya.sh ")]
+    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 2", "--parallel 4"], stages
+    assert "\nresult\nresult\n+ step=i6-maya-load\n" in result.stdout and "\n===== i6-maya-load at " in result.stdout, result.stdout
+    assert "is-active z8-cpu-power-limit.service" in (root / "systemctl.log").read_text()
+    del env["TMUX"]
     stub(fake_bin / "apt-get", record)
     for tool in ("git", "pgrep", "numastat"):
         (fake_bin / tool).unlink()

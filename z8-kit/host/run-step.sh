@@ -58,6 +58,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-setup                Install CUDA 12 and Maya, build its DeepSeek engine, download 1214 Maya-M (338 GB)
   i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
+  i6-maya-load [SLOTS...]      Serve with 2 and then 4 request slots, 15 minutes of four scripted agents each
+  i6-maya-all                  Inside tmux: setup, speed test, calibration, speed test and the load test in one go
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
@@ -228,6 +230,21 @@ keep_sudo() {
     set +x
     while sleep 60; do sudo -n -v 2>/dev/null || true; done
 }
+
+# Waits until the Maya server started as process $1 answers a short request at $2, for half an hour at most.
+maya_ready() (
+    set +x
+    for (( tries = 0; tries < 360; tries++ )); do
+        kill -0 "$1" 2>/dev/null || exit 1
+        if id=$(curl -fsS -m 10 "$2/v1/models" 2>/dev/null | jq -er '.data[0].id') &&
+            curl -fsS -m 900 -o /dev/null -H 'Content-Type: application/json' -d "$(jq -nc --arg model "$id" \
+                '{model: $model, messages: [{role: "user", content: "Say hi."}], max_tokens: 8}')" "$2/v1/chat/completions"; then
+            exit 0
+        fi
+        sleep 5
+    done
+    exit 1
+)
 
 # The same for a step without a stress load, until the shell of that step ends.
 hold_sudo() {
@@ -522,6 +539,7 @@ run_step() {
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     # Project Maya v1.2.45.
     local maya="$HOME/project-maya" maya_commit=db0d0a23bd89298e04249e95fef00c9a44aa09bc gpus plan other
+    local maya_url=http://127.0.0.1:18000 tries
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
@@ -1366,7 +1384,7 @@ EOF
             cd "$maya"
             # Maya keeps what is done. A second run goes on where the first one stopped, the download too.
             MAYA_UPDATE_CHECK=0 ./maya.sh --setup --yes --plain --model deepseek-1214-maya-m --gpus "$gpus" --no-vision \
-                --models-dir "$volume/maya" --download-model --no-start --port 18000
+                --models-dir "$volume/maya" --context 131072 --download-model --no-start --port "${maya_url##*:}"
             ;;
         i6-maya-bench)
             (( $# == 0 )) || fail 'This step takes no arguments.'
@@ -1400,6 +1418,52 @@ EOF
             # An engine start for each grouping of the cards and each number of CPU threads: Maya keeps the fastest.
             MAYA_UPDATE_CHECK=0 ./maya.sh --calibrate --no-start
             ;;
+        i6-maya-load)
+            (( $# )) || set -- 2 4
+            for count in "$@"; do
+                [[ "$count" =~ ^[1-8]$ ]] || fail 'Supply numbers of request slots from 1 to 8.'
+            done
+            cd "$maya"
+            mkdir -p runs
+            for count in "$@"; do
+                # Four scripted coding agents on a server with this many slots. SIGTERM stops Maya as Ctrl+C does.
+                MAYA_UPDATE_CHECK=0 ./maya.sh --parallel "$count" < /dev/null > "runs/server-p$count.log" 2>&1 &
+                pid=$!
+                if maya_ready "$pid" "$maya_url"; then
+                    timeout 3600 .venv/bin/python tools/agent_bench.py run --url "$maya_url" --clients 4 --seed 42 \
+                        --duration 900 --warmup 180 --label "p$count" --out "runs/p$count-$(date +%Y%m%d-%H%M%S).json" || result=$?
+                else
+                    tail -n 30 "runs/server-p$count.log"
+                    result=1
+                fi
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" || true
+                # The next start needs the cards empty.
+                for (( tries = 0; tries < 60; tries++ )); do
+                    pgrep -x maya-ds4 > /dev/null || break
+                    sleep 2
+                done
+                (( result == 0 )) || fail "The load test with $count slots failed: runs/server-p$count.log"
+            done
+            ;;
+        i6-maya-all)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            # Maya stops when its terminal closes, and this takes hours.
+            [[ -n "${TMUX:-}" ]] || fail 'Run this step inside tmux, so that a lost connection does not stop it: tmux new -s i6'
+            systemctl is-active z8-cpu-power-limit.service
+            # Hours pass between the first sudo and the last, and nobody is there to type a password.
+            sudo true
+            hold_sudo
+            for step in i6-maya-setup i6-maya-bench i6-maya-calibrate i6-maya-bench; do
+                printf '\n===== %s at %s =====\n' "$step" "$(date -Is)"
+                ( run_step )
+            done
+            # One line a speed test: the baseline first, then the calibrated one.
+            cat "$maya/maya-bench-results.txt" || true
+            step=i6-maya-load
+            printf '\n===== %s at %s =====\n' "$step" "$(date -Is)"
+            ( run_step )
+            ;;
         i6-probe)
             # Do not trace the caller’s arguments. The probe accepts endpoint overrides.
             set +x
@@ -1424,7 +1488,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-all|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
