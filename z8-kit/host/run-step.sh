@@ -56,7 +56,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i5-cold-watermark           Watch cold cache watermarks; Ctrl+C prints the minima (also used at I7)
   i5-worker tiered|xfs         Inspect the selected Buildbarn runner and CPU assignment
   i6-maya-setup                Install CUDA 12 and Maya, build its DeepSeek engine, download 1214 Maya-M (338 GB)
-  i6-maya-bench                Run Maya's own speed test on the four V100s
+  i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
+  i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
@@ -1370,10 +1371,34 @@ EOF
         i6-maya-bench)
             (( $# == 0 )) || fail 'This step takes no arguments.'
             cd "$maya"
+            # Maya counts the PMem that serves as memory as free RAM, and it only prefers the two DDR4 nodes for its
+            # copies of the experts. So keep the last view of the engine's memory by node and of the cards' memory.
+            samples=$(mktemp)
+            # Away from the log pipe, so that a sleep left behind does not hold the step open.
+            { set +x; while :; do
+                if pid=$(pgrep -n -x maya-ds4); then
+                    { numastat -p "$pid" && nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv; } \
+                        > "$samples.new" 2>&1 && mv "$samples.new" "$samples"
+                fi
+                sleep 20
+            done; } > /dev/null 2>&1 &
+            runner=$!
             MAYA_UPDATE_CHECK=0 ./maya.sh --bench || result=$?
-            nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv
+            kill "$runner" 2>/dev/null || true
+            wait "$runner" 2>/dev/null || true
+            # What the engine said about the cards' groups and about the experts it copied into RAM.
+            if [[ -f maya-bench.log ]]; then
+                grep -E '^ds4: (tensor parallel|NUMA node|[0-9]+ of the CPU lane|the experts VRAM leaves|PCIe lane)' maya-bench.log || true
+            fi
+            cat "$samples"
             kernel_events
             return "$result"
+            ;;
+        i6-maya-calibrate)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            cd "$maya"
+            # An engine start for each grouping of the cards and each number of CPU threads: Maya keeps the fastest.
+            MAYA_UPDATE_CHECK=0 ./maya.sh --calibrate --no-start
             ;;
         i6-probe)
             # Do not trace the caller’s arguments. The probe accepts endpoint overrides.
@@ -1399,7 +1424,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift

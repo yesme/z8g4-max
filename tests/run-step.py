@@ -934,7 +934,12 @@ esac
 [[ "$1" != init ]] || mkdir -p "$2/.git"
 """)
     stub(root / "maya.sh", 'printf "maya.sh %s %s\\n" "$MAYA_UPDATE_CHECK" "$*" >> "$Z8_FIXTURE/build.log"\n'
+         '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; sleep 1; }\n'
          'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
+    copied = "ds4: 9000 of the CPU lane's 9000 experts copied into RAM (128.0 GB, 2 NUMA parts) in 60.0 s"
+    (root / "engine.log").write_text(f"ds4: loading\nds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n")
+    stub(fake_bin / "pgrep", "echo 4242")
+    stub(fake_bin / "numastat", 'echo "numastat $*"')
     stub(fake_bin / "apt-get", record + '[[ "$1" != -s ]] || cat "$Z8_FIXTURE/apt-plan"')
     source = "Ubuntu:26.04/resolute [amd64])"
     plan = (f"Inst gcc-13 (13.4.0-10ubuntu1.1 {source}\nInst nvidia-firmware-580-580.196.11 (580.196.11-0ubuntu0.26.04.1 {source}\n"
@@ -973,13 +978,21 @@ esac
     result = run("i6-maya-setup", target=build_step)
     assert result.returncode == 3 and not re.search(r"^git (init|.* fetch) ", order.read_text(), re.M), result.stdout + order.read_text()
     order.unlink()
+    began = time.monotonic()
     result = run("i6-maya-bench", target=build_step)
-    assert result.returncode == 3 and "gpu-memory\n+ kernel_events\n" in result.stdout, result.stdout
+    # The engine's own lines about its memory, then the last sample of it by node and of the cards.
+    shown = f"ds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n+ cat "
+    assert result.returncode == 3 and shown in result.stdout and "ds4: loading" not in result.stdout, result.stdout
+    assert "\nnumastat -p 4242\ngpu-memory\n+ kernel_events\n" in result.stdout, result.stdout
+    assert time.monotonic() - began < 10, "the sampler held the step open"
     (root / "maya-exit").write_text("0\n")
     result = run("i6-maya-bench", target=build_step)
     assert result.returncode == 0 and order.read_text() == "maya.sh 0 --bench\n" * 2, result.stdout + order.read_text()
+    result = run("i6-maya-calibrate", target=build_step)
+    assert result.returncode == 0 and order.read_text().endswith("maya.sh 0 --calibrate --no-start\n"), result.stdout
     stub(fake_bin / "apt-get", record)
-    (fake_bin / "git").unlink()
+    for tool in ("git", "pgrep", "numastat"):
+        (fake_bin / tool).unlink()
 
     for tool in ("curl", "xfs_io", "docker", "zstd", "sha256sum"):
         (fake_bin / tool).unlink()
