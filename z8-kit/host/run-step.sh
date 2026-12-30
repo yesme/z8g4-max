@@ -59,7 +59,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
   i6-maya-load [SLOTS...]      Serve with 2 and then 4 request slots, 15 minutes of four scripted agents each
-  i6-maya-all                  Inside tmux: setup, speed test, calibration, speed test and the load test in one go
+  i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
 
@@ -1384,7 +1384,7 @@ EOF
             cd "$maya"
             # Maya keeps what is done. A second run goes on where the first one stopped, the download too.
             MAYA_UPDATE_CHECK=0 ./maya.sh --setup --yes --plain --model deepseek-1214-maya-m --gpus "$gpus" --no-vision \
-                --models-dir "$volume/maya" --context 131072 --download-model --no-start --port "${maya_url##*:}"
+                --models-dir "$volume/maya" --context 131072 --download-model --no-start --port "${maya_url##*:}" < /dev/null
             ;;
         i6-maya-bench)
             (( $# == 0 )) || fail 'This step takes no arguments.'
@@ -1401,7 +1401,7 @@ EOF
                 sleep 20
             done; } > /dev/null 2>&1 &
             runner=$!
-            MAYA_UPDATE_CHECK=0 ./maya.sh --bench || result=$?
+            MAYA_UPDATE_CHECK=0 ./maya.sh --bench < /dev/null || result=$?
             kill "$runner" 2>/dev/null || true
             wait "$runner" 2>/dev/null || true
             # What the engine said about the cards' groups and about the experts it copied into RAM.
@@ -1416,7 +1416,7 @@ EOF
             (( $# == 0 )) || fail 'This step takes no arguments.'
             cd "$maya"
             # An engine start for each grouping of the cards and each number of CPU threads: Maya keeps the fastest.
-            MAYA_UPDATE_CHECK=0 ./maya.sh --calibrate --no-start
+            MAYA_UPDATE_CHECK=0 ./maya.sh --calibrate --no-start < /dev/null
             ;;
         i6-maya-load)
             (( $# )) || set -- 2 4
@@ -1448,8 +1448,6 @@ EOF
             ;;
         i6-maya-all)
             (( $# == 0 )) || fail 'This step takes no arguments.'
-            # Maya stops when its terminal closes, and this takes hours.
-            [[ -n "${TMUX:-}" ]] || fail 'Run this step inside tmux, so that a lost connection does not stop it: tmux new -s i6'
             systemctl is-active z8-cpu-power-limit.service
             # Hours pass between the first sudo and the last, and nobody is there to type a password.
             sudo true
@@ -1499,6 +1497,12 @@ log=$(mktemp -- "$log_dir/$step-$(date +%Y%m%d-%H%M%S)-XXXXXX.log")
 printf "Log: %s\n" "$log"
 # The logger and parent survive Ctrl+C. The child restores normal signal handling.
 trap ':' INT
+if [[ "$step" == i6-maya-all ]]; then
+    # A lost SSH connection closes the terminal, and Maya would stop as on Ctrl+C. This run takes hours, so it and
+    # everything it starts ignore the hangup and go on writing the log.
+    trap '' HUP
+    printf 'A lost connection does not stop this step. To look at it later: tail -f %s\n' "$log"
+fi
 set +e
 (
     trap - INT
