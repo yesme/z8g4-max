@@ -104,6 +104,14 @@ DMA 没有变化，切小块让 8K 读入慢了 29%。随后用不改的设置�
 
 `--tp 2` 读入快 6%、生成慢 8%，`--tp 4` 与现在没有差别，配置保持 `--tp 1`。这也说明固定开销不能简单归因于四条 PCIe 链路轮流传输：若是那样，合算时四条链路同时传，读入应明显变快。 [层内拆的说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-tensor-parallel-2-on-mayas-own-quants)
 
+**那次层内拆没有用上 NVLink。** 合算的几张卡每层要把各自的部分结果加起来，Maya 默认让这些数经主机内存往返；`DS4_AR_P2P=1` 才把它们放在组里第一张卡的显存里，其余的卡经卡间直连去取。本机四张 V100 两两之间各有两条 NVLink。`i6-maya-layout` 把三种情况各测一次速：按层流水、四张卡合算经主机、四张卡合算经 NVLink，共约 12 分钟，不含压测。
+
+```bash
+bash host/run-step.sh i6-maya-layout
+```
+
+每次测速都开引擎的两项统计，结束后打印：模型怎么放、卡怎么成组、汇总走哪条路；每个提示词的时间花在注意力、路由、专家还是层间交接；每张卡收到多少专家、计算等了多久。完整的引擎日志存在 `~/project-maya/runs/layout-*.log`。每种分法用一份改了 `--tp` 的配置副本，Maya 自己的配置不动。 [汇总走哪条路](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-tensor-parallel-2-on-mayas-own-quants)
+
 **第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。切块本身要多付固定开销，按上面的算式估计长提示词只能快 5% 到 20%，没有测。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
 
 **对照 Strata 0.2.48：没有可以拿来的东西。** 它的 DeepSeek 引擎移植自 Maya，代码量不到一半。0.2.44 之后它在多卡读提示词上加了两样：自动把提示词切成两三块让各卡同时工作，相当于 Maya 的 `DS4_CHUNK_AUTO`；提示词缓冲区借用专家槽位，Maya 已有 `DS4_BORROW`。跳层在 Strata 里仍限于单卡或后半段在同一张卡，没有 `DS4_YOCO_FLOW` 这样的开关。0.2.47 的 DeepSeek 提速来自收回闲置的中转槽位，发布说明给的是两张 3090 上读入快 12%。0.2.48 的发布说明没有 DeepSeek 的条目。 [Strata 的切块规则](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L15006-L15044) · [Strata 的跳层条件](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L14946-L14961) · [Strata 0.2.47 发布说明](https://github.com/Niko1221/Strata/releases/tag/v0.2.47)
