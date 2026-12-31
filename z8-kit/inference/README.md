@@ -73,7 +73,17 @@ bash host/run-step.sh i6-maya-read
 - `DS4_FLOW_COPY_DMA=1`：专家从内存里的拷贝直接送进显卡，不再先经一道中转缓冲。Maya 文档称中转在 PCIe 3.0 上每卡约 2.7 GB/s，四张卡都在等它。
 - `DS4_CHUNK_AUTO=1`：把提示词切成小块，四张卡同时有活干。块的边界变了，回答会有细微差别。
 
-这一步先后用不改、各开一项、两项都开跑四次测速，再用读 8K 提示词最快的那组重跑带会话保留的压测，共约 35 分钟。和 `i6-maya-load` 一样，SSH 断了不停。
+这一步先后用不改、各开一项、两项都开跑四次测速，再用读 8K 提示词最快的那组重跑带会话保留的压测，共约 35 分钟。和 `i6-maya-load` 一样，SSH 断了不停。每次测速后打印引擎对最后一个 8K 提示词的统计：每张卡收到多少专家、从哪里来、计算等了多久。
+
+也可以自己指定要比的几组设置，每组一个参数：
+
+```bash
+bash host/run-step.sh i6-maya-read 'DS4_CHUNK_AUTO=1' 'DS4_CHUNK_AUTO=1 DS4_YOCO_FLOW=1'
+```
+
+**第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
+
+**对照 Strata 0.2.48：没有可以拿来的东西。** 它的 DeepSeek 引擎移植自 Maya，代码量不到一半。0.2.44 之后它在多卡读提示词上加了两样：自动把提示词切成两三块让各卡同时工作，相当于 Maya 的 `DS4_CHUNK_AUTO`；提示词缓冲区借用专家槽位，Maya 已有 `DS4_BORROW`。跳层在 Strata 里仍限于单卡或后半段在同一张卡，没有 `DS4_YOCO_FLOW` 这样的开关。0.2.47 的 DeepSeek 提速来自收回闲置的中转槽位，发布说明给的是两张 3090 上读入快 12%。0.2.48 的发布说明没有 DeepSeek 的条目。 [Strata 的切块规则](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L15006-L15044) · [Strata 的跳层条件](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L14946-L14961) · [Strata 0.2.47 发布说明](https://github.com/Niko1221/Strata/releases/tag/v0.2.47)
 
 第一次测速打印的内存只有 56 GB，是取样落在引擎退出的那几秒；现在保留各次取样里最满的一次。
 

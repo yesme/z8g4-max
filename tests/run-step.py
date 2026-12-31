@@ -946,7 +946,8 @@ esac
          '[[ "$1" != --parallel || -e "$Z8_FIXTURE/server-dies" ]] || exec sleep 30\n'
          'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
     copied = "ds4: 9000 of the CPU lane's 9000 experts copied into RAM (128.0 GB, 2 NUMA parts) in 60.0 s"
-    (root / "engine.log").write_text(f"ds4: loading\nds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n")
+    streams = "".join(f"ds4 prompt stream, CUDA{card}: {size} tokens in 9000 ms; 700 experts streamed\n" for size in (2048, 8192) for card in range(4))
+    (root / "engine.log").write_text(f"ds4: loading\nds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n{streams}")
     stub(fake_bin / "pgrep", "echo 4242")
     stub(fake_bin / "numastat", 'echo "numastat $*"\necho x >> "$Z8_FIXTURE/samples"\n'
          '(( $(wc -l < "$Z8_FIXTURE/samples") == 2 )) && echo "Total  55744.98  71580.62  0.00  0.00  127325.59" || '
@@ -1060,15 +1061,19 @@ exit "$status"
     settings = root / "settings.log"
     settings.unlink()
     order.unlink()
-    result = run("i6-maya-read", "4", target=build_step)
-    assert result.returncode == 2 and not order.exists(), result.stdout
+    for wrong in ("4", "DS4_CHUNK_AUTO", "ds4_chunk_auto=1", "DS4_CHUNK_AUTO=1;reboot", "DS4_CHUNK_AUTO=$(reboot)"):
+        result = run("i6-maya-read", wrong, target=build_step)
+        assert result.returncode == 2 and "NAME=VALUE" in result.stdout and not order.exists(), result.stdout
     result = run("i6-maya-read", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
     assert settings.read_text().splitlines() == ["bench 0 0", "bench 1 0", "bench 0 1", "bench 1 1", "parallel 0 1"], settings.read_text()
     table = "".join(f"| decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K {speed}.5 | {name}\n" for speed, name in (
         (334, "nothing changed"), (400, "DS4_FLOW_COPY_DMA=1"), (600, "DS4_CHUNK_AUTO=1"), (550, "DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1")))
     assert f"\n\n{table}+ " in result.stdout and "\n===== load test with: DS4_CHUNK_AUTO=1 =====\n" in result.stdout, result.stdout
-    assert "+ env MAYA_UPDATE_CHECK=0 DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 ./maya.sh --bench\n" in result.stdout, result.stdout
+    assert "+ env MAYA_UPDATE_CHECK=0 DS4_FLOW_STATS=1 DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 ./maya.sh --bench\n" in result.stdout, result.stdout
+    # After each speed test, what the engine said about the last prompt, the 8K one: a line a card.
+    last = "".join(f"ds4 prompt stream, CUDA{card}: 8192 tokens in 9000 ms; 700 experts streamed\n" for card in range(4))
+    assert result.stdout.count(f"\n{last}") == 4 and "CUDA3: 2048 tokens" not in result.stdout, result.stdout
     lines = [line for line in order.read_text().splitlines() if line.startswith(("maya.sh ", "python "))]
     assert lines[:5] == ["maya.sh 0 --bench"] * 4 + ["maya.sh 0 --parallel 4"] and " --label p4k --out runs/p4k-" in lines[5] and len(lines) == 6, lines
     assert (root / "kept.log").read_text().splitlines()[-1].startswith("kept 1 "), (root / "kept.log").read_text()
@@ -1081,6 +1086,12 @@ exit "$status"
     assert all(f"{failed}{name}\n" in result.stdout for name in ("DS4_CHUNK_AUTO=1", "DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1")), result.stdout
     assert "\n===== load test with: DS4_FLOW_COPY_DMA=1 =====\n" in result.stdout, result.stdout
     (root / "cut-fails").unlink()
+    # Sets of settings given as arguments are tried in place of the usual four.
+    settings.unlink()
+    result = run("i6-maya-read", "DS4_CHUNK_AUTO=1", "DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 DS4_YOCO_FLOW=1", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert settings.read_text().splitlines() == ["bench 0 1", "bench 1 1", "parallel 0 1"], settings.read_text()
+    assert "\n===== speed test with: DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 DS4_YOCO_FLOW=1 =====\n" in result.stdout, result.stdout
     # With nothing changed being the fastest, the load test runs as it is; with no result at all, nothing is served.
     (root / "unchanged-wins").touch()
     settings.unlink()

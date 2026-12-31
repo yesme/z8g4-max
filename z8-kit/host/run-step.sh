@@ -59,7 +59,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
   i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
-  i6-maya-read                 Speed test with each of Maya's two settings for reading prompts on cards in relay, then the load test with the fastest
+  i6-maya-read ['SETTINGS'...] Speed test with each set of Maya's settings for reading prompts on cards in relay, then the load test with the fastest
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
@@ -1472,21 +1472,30 @@ EOF
             [[ -z "$names" ]] || fail "Requests failed in the load test with these slots:$names. Their errors are listed above; the servers' output is in runs/."
             ;;
         i6-maya-read)
-            (( $# == 0 )) || fail 'This step takes no arguments.'
+            # Each argument is one set of engine settings to try, such as 'DS4_CHUNK_AUTO=1 DS4_YOCO_FLOW=1'.
+            (( $# )) || set -- '' DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 'DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1'
+            for mode in "$@"; do
+                [[ "$mode" =~ ^([A-Z][A-Z0-9_]*=[A-Za-z0-9_.-]+( |$))*$ ]] ||
+                    fail "Supply each set of settings as one argument of NAME=VALUE words, not: $mode"
+            done
             cd "$maya"
             # Each card holds a stretch of the layers, so a prompt passes them in relay, and the experts that the cards
             # cannot hold are sent to them from RAM for every chunk. Maya has two settings for that, both off as set up:
             # DS4_FLOW_COPY_DMA sends an expert to its card straight from its copy in RAM, and DS4_CHUNK_AUTO cuts a
             # prompt into smaller chunks, so that all four cards work at once. The speed test with neither, each and
-            # both, then the load test with the one that read an 8K prompt fastest.
+            # both, or with the sets given, then the load test with the one that read an 8K prompt fastest.
             speed=0
             text=
             speeds=
-            for mode in '' DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 'DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1'; do
+            for mode in "$@"; do
                 printf '\n===== speed test with: %s =====\n' "${mode:-nothing changed}"
                 read -r -a found <<< "$mode"
                 result=0
-                env MAYA_UPDATE_CHECK=0 "${found[@]}" ./maya.sh --bench < /dev/null || result=$?
+                # DS4_FLOW_STATS makes the engine say, for each card and prompt, how many experts it was sent and from
+                # where, and how long its work waited for them.
+                env MAYA_UPDATE_CHECK=0 DS4_FLOW_STATS=1 "${found[@]}" ./maya.sh --bench < /dev/null || result=$?
+                # The last prompt of a speed test is an 8K one: a line a card.
+                grep '^ds4 prompt stream' maya-bench.log | tail -n 4 || true
                 size=
                 if (( result == 0 )); then
                     # Maya adds a line a speed test: ... | decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K 334 | 2026-12-31
