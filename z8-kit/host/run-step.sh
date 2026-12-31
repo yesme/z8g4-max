@@ -59,6 +59,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
   i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
+  i6-maya-read                 Speed test with each of Maya's two settings for reading prompts on cards in relay, then the load test with the fastest
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
@@ -1470,6 +1471,43 @@ EOF
             done
             [[ -z "$names" ]] || fail "Requests failed in the load test with these slots:$names. Their errors are listed above; the servers' output is in runs/."
             ;;
+        i6-maya-read)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            cd "$maya"
+            # Each card holds a stretch of the layers, so a prompt passes them in relay, and the experts that the cards
+            # cannot hold are sent to them from RAM for every chunk. Maya has two settings for that, both off as set up:
+            # DS4_FLOW_COPY_DMA sends an expert to its card straight from its copy in RAM, and DS4_CHUNK_AUTO cuts a
+            # prompt into smaller chunks, so that all four cards work at once. The speed test with neither, each and
+            # both, then the load test with the one that read an 8K prompt fastest.
+            speed=0
+            text=
+            speeds=
+            for mode in '' DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 'DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1'; do
+                printf '\n===== speed test with: %s =====\n' "${mode:-nothing changed}"
+                read -r -a found <<< "$mode"
+                result=0
+                env MAYA_UPDATE_CHECK=0 "${found[@]}" ./maya.sh --bench < /dev/null || result=$?
+                size=
+                if (( result == 0 )); then
+                    # Maya adds a line a speed test: ... | decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K 334 | 2026-12-31
+                    size=$(tail -n 1 maya-bench-results.txt | sed -nE 's/.*\| prompt 2K [0-9.]+ \/ 8K ([0-9]+)[0-9.]* \|.*/\1/p')
+                    speeds+="$(tail -n 1 maya-bench-results.txt | sed -E 's/.*(\| decode [^|]*\| prompt [^|]*)\|.*/\1/')| ${mode:-nothing changed}"$'\n'
+                else
+                    speeds+="| the speed test failed with exit status $result | ${mode:-nothing changed}"$'\n'
+                fi
+                if (( ${size:-0} > speed )); then
+                    speed=$size
+                    text=$mode
+                fi
+            done
+            printf '\n%s' "$speeds"
+            (( speed > 0 )) || fail 'No speed test gave a result.'
+            printf '\n===== load test with: %s =====\n' "${text:-nothing changed}"
+            read -r -a found <<< "$text"
+            (( ${#found[@]} == 0 )) || export "${found[@]}"
+            step=i6-maya-load
+            ( run_step 4k )
+            ;;
         i6-maya-all)
             (( $# == 0 )) || fail 'This step takes no arguments.'
             systemctl is-active z8-cpu-power-limit.service
@@ -1510,7 +1548,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-all|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-read|i6-maya-all|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
@@ -1521,9 +1559,9 @@ log=$(mktemp -- "$log_dir/$step-$(date +%Y%m%d-%H%M%S)-XXXXXX.log")
 printf "Log: %s\n" "$log"
 # The logger and parent survive Ctrl+C. The child restores normal signal handling.
 trap ':' INT
-if [[ "$step" == i6-maya-all ]]; then
-    # A lost SSH connection closes the terminal, and Maya would stop as on Ctrl+C. This run takes hours, so it and
-    # everything it starts ignore the hangup and go on writing the log.
+if [[ "$step" == i6-maya-all || "$step" == i6-maya-load || "$step" == i6-maya-read ]]; then
+    # A lost SSH connection closes the terminal, and Maya would stop as on Ctrl+C. These runs take from half an hour
+    # to many hours, so they and everything they start ignore the hangup and go on writing the log.
     trap '' HUP
     printf 'A lost connection does not stop this step. To look at it later: tail -f %s\n' "$log"
 fi

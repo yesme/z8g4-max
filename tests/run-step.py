@@ -935,7 +935,13 @@ esac
 [[ "$1" != init ]] || mkdir -p "$2/.git"
 """)
     stub(root / "maya.sh", 'printf "maya.sh %s %s\\n" "$MAYA_UPDATE_CHECK" "$*" >> "$Z8_FIXTURE/build.log"\n'
-         '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; echo result >> maya-bench-results.txt; sleep 1; }\n'
+         'dma=${DS4_FLOW_COPY_DMA:-0} cut=${DS4_CHUNK_AUTO:-0}\n'
+         '[[ "$1" != --bench && "$1" != --parallel ]] || echo "${1#--} $dma $cut" >> "$Z8_FIXTURE/settings.log"\n'
+         '[[ "$1" != --bench || $cut != 1 || ! -e "$Z8_FIXTURE/cut-fails" ]] || exit 3\n'
+         'bonus=0; [[ $dma$cut != 00 || ! -e "$Z8_FIXTURE/unchanged-wins" ]] || bonus=900\n'
+         # A result line as Maya writes it. The 8K prompt reads fastest with the smaller chunks alone.
+         '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; echo "result | decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K '
+         '$(( 334 + bonus + 66 * dma + 266 * cut - 116 * dma * cut )).5 | 2026-12-31" >> maya-bench-results.txt; [[ -e "$Z8_FIXTURE/quick" ]] || sleep 1; }\n'
          '[[ "$1" != --parallel ]] || echo "kept $MAYA_DS4_SLOT_KEEP $MAYA_DS4_SLOT_DIR" >> "$Z8_FIXTURE/kept.log"\n'
          '[[ "$1" != --parallel || -e "$Z8_FIXTURE/server-dies" ]] || exec sleep 30\n'
          'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
@@ -1048,6 +1054,48 @@ exit "$status"
     assert "these slots: 2. " in result.stdout, result.stdout
     (root / "server-dies").unlink()
 
+    # The two settings for reading prompts: a speed test with neither, each and both, then the load test with the one
+    # that read the 8K prompt fastest, here the smaller chunks alone.
+    (root / "quick").touch()
+    settings = root / "settings.log"
+    settings.unlink()
+    order.unlink()
+    result = run("i6-maya-read", "4", target=build_step)
+    assert result.returncode == 2 and not order.exists(), result.stdout
+    result = run("i6-maya-read", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert settings.read_text().splitlines() == ["bench 0 0", "bench 1 0", "bench 0 1", "bench 1 1", "parallel 0 1"], settings.read_text()
+    table = "".join(f"| decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K {speed}.5 | {name}\n" for speed, name in (
+        (334, "nothing changed"), (400, "DS4_FLOW_COPY_DMA=1"), (600, "DS4_CHUNK_AUTO=1"), (550, "DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1")))
+    assert f"\n\n{table}+ " in result.stdout and "\n===== load test with: DS4_CHUNK_AUTO=1 =====\n" in result.stdout, result.stdout
+    assert "+ env MAYA_UPDATE_CHECK=0 DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1 ./maya.sh --bench\n" in result.stdout, result.stdout
+    lines = [line for line in order.read_text().splitlines() if line.startswith(("maya.sh ", "python "))]
+    assert lines[:5] == ["maya.sh 0 --bench"] * 4 + ["maya.sh 0 --parallel 4"] and " --label p4k --out runs/p4k-" in lines[5] and len(lines) == 6, lines
+    assert (root / "kept.log").read_text().splitlines()[-1].startswith("kept 1 "), (root / "kept.log").read_text()
+    # A setting that the engine does not survive is left out: the load test then takes the fastest of the others.
+    (root / "cut-fails").touch()
+    settings.unlink()
+    result = run("i6-maya-read", target=build_step)
+    assert result.returncode == 0 and settings.read_text().splitlines()[-1] == "parallel 1 0", result.stdout + settings.read_text()
+    failed = "\n| the speed test failed with exit status 3 | "
+    assert all(f"{failed}{name}\n" in result.stdout for name in ("DS4_CHUNK_AUTO=1", "DS4_FLOW_COPY_DMA=1 DS4_CHUNK_AUTO=1")), result.stdout
+    assert "\n===== load test with: DS4_FLOW_COPY_DMA=1 =====\n" in result.stdout, result.stdout
+    (root / "cut-fails").unlink()
+    # With nothing changed being the fastest, the load test runs as it is; with no result at all, nothing is served.
+    (root / "unchanged-wins").touch()
+    settings.unlink()
+    result = run("i6-maya-read", target=build_step)
+    assert result.returncode == 0 and settings.read_text().splitlines()[-1] == "parallel 0 0", result.stdout + settings.read_text()
+    assert "\n===== load test with: nothing changed =====\n" in result.stdout, result.stdout
+    (root / "unchanged-wins").unlink()
+    (root / "maya-exit").write_text("3\n")
+    settings.unlink()
+    result = run("i6-maya-read", target=build_step)
+    assert result.returncode == 2 and "No speed test gave a result." in result.stdout, result.stdout
+    assert settings.read_text().splitlines() == ["bench 0 0", "bench 1 0", "bench 0 1", "bench 1 1"], settings.read_text()
+    (root / "maya-exit").write_text("0\n")
+    (root / "quick").unlink()
+
     # All of it in one go: the speed test before and after the calibration, then the load test.
     order.unlink()
     (root / "maya-exit").write_text("3\n")
@@ -1060,7 +1108,8 @@ exit "$status"
     assert result.returncode == 0, result.stdout + result.stderr
     stages = [line.split(" ", 2)[2].split(" --model")[0] for line in order.read_text().splitlines() if line.startswith("maya.sh ")]
     assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 4", "--parallel 4"], stages
-    assert "\nresult\nresult\n+ step=i6-maya-load\n" in result.stdout and "\n===== i6-maya-load at " in result.stdout, result.stdout
+    line = "result | decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K 334.5 | 2026-12-31"
+    assert f"\n{line}\n{line}\n+ step=i6-maya-load\n" in result.stdout and "\n===== i6-maya-load at " in result.stdout, result.stdout
     assert "is-active z8-cpu-power-limit.service" in (root / "systemctl.log").read_text()
     # A lost SSH connection closes the terminal in the middle: the run goes on to its end and keeps its log.
     order.unlink()

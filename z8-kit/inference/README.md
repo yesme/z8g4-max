@@ -53,12 +53,27 @@ bash host/run-step.sh i6-maya-load
 | 引擎内存 | 127 GB，全在 DDR4：节点 0 是 55.7 GB，节点 1 是 71.6 GB，PMem 节点为 0 |
 | 显存 | 四张 V100 各用 15.7 到 15.9 GB |
 | 4 个 Agent 压 2 个槽 | 过载：合计 3.2 tok/s，首字等待中位数 244 秒，每路生成中位数 5.7 tok/s，16 个请求里 4 个失败 |
+| 4 个 Agent 压 4 个槽 | 过载：合计 1.0 tok/s，首字等待中位数 131 秒，每路生成中位数 0.6 tok/s，12 分钟完成 15 个请求 |
+| 4 个 Agent 压 4 个槽，加会话保留 | 仍过载：合计 7.0 tok/s，首字等待中位数 47 秒，每路生成中位数 4.0 tok/s，12 分钟完成 35 个请求 |
 
 `--bench` 每次只答三题、每题 256 个 token，两次之间差两成多，所以单路速度以安装时那次三类各 384 个 token 的测量为准。
 
 **2 个槽带不动 4 个 Agent，原因是换入换出。** 槽不够时，新请求占用最久没用的那个槽，原来的对话下次回来要从头重读。Agent 的系统提示词有 30K，按本机的读入速度重读一次要一分钟以上；而有提示词在读时，正在生成的请求每读一段才写一个 token。 [槽的分配与分段读入](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
 
-所以槽数不应少于同时在线的 Agent 数。Agent 另有定期的检查请求也要占槽，`MAYA_DS4_SLOT_KEEP=1` 把被挤出去的对话整份留下，回来时只读新增部分，这两项的效果由上面的压测对比。 [会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-conversations-kept-an-agents-parent-and-workers-on-one-model)
+只加槽不够：Agent 定期的检查请求也要占槽，4 个槽照样互相挤。`MAYA_DS4_SLOT_KEEP=1` 把被挤出去的对话整份留下，回来时只读新增部分，吞吐是不开时的 7 倍，正式服务要开。 [会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-conversations-kept-an-agents-parent-and-workers-on-one-model)
+
+**开了会话保留仍带不动 4 个 Agent，瓶颈是读提示词。** 压测全程平均有 5 个请求在排队，新增内容的读入速度只有 40 到 250 tok/s，生成被夹在一段段读入之间。四张卡各管一段层，提示词按接力读：短于一块（本机 16K）的提示词全程只有一张卡在算，显存放不下的专家每块都要从内存经 PCIe 3.0 x8 送一遍。 [接力读入](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-on-a-layer-split-ds4_split-several-gpus)
+
+Maya 对这种布局有两个默认不开的设置，`i6-maya-read` 把它们各测一遍：
+
+```bash
+bash host/run-step.sh i6-maya-read
+```
+
+- `DS4_FLOW_COPY_DMA=1`：专家从内存里的拷贝直接送进显卡，不再先经一道中转缓冲。Maya 文档称中转在 PCIe 3.0 上每卡约 2.7 GB/s，四张卡都在等它。
+- `DS4_CHUNK_AUTO=1`：把提示词切成小块，四张卡同时有活干。块的边界变了，回答会有细微差别。
+
+这一步先后用不改、各开一项、两项都开跑四次测速，再用读 8K 提示词最快的那组重跑带会话保留的压测，共约 35 分钟。和 `i6-maya-load` 一样，SSH 断了不停。
 
 第一次测速打印的内存只有 56 GB，是取样落在引擎退出的那几秒；现在保留各次取样里最满的一次。
 
@@ -76,7 +91,7 @@ Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每
 按预期收益和把握排序，一次只动一项：
 
 1. **`i6-maya-calibrate`**，上面第三步。已测，没有可改的。
-2. **多人并发。** 槽数不少于同时在线的 Agent 数，是否加会话保留按 `i6-maya-load` 的对比定；正式服务的保留目录放模型卷。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
+2. **多人并发。** 槽数不少于同时在线的 Agent 数，开会话保留，保留目录放模型卷；读提示词的两个设置按 `i6-maya-read` 的结果定。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
 3. **让同一层跨卡合算。** Maya 自家的 GGUF 默认分不成组，日志会写 `tensor parallel 2 -> 1`，四张卡各管一段层。`MAYA_DS4_TP_GGUF_UNEVEN=1` 允许按整块不均分来成组，本机四卡有 NVLink，值得对比读提示词和生成两项速度。 [设置说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
 4. **给专家拷贝预留 2 MiB 大页。** 在两个 DDR4 节点上预留后，拷贝一定落在 DDR4，锁页的地址翻译也少 512 倍。代价是这部分内存在预留期间别的程序用不了。 [大页池](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L13143-L13149)
 5. **换 Maya-S 对比。** 太慢时再试。S 与 M 的两个 Engram 分片是同一份文件，只需多下 S 的四个模型分片，约 149 GB。
