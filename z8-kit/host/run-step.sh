@@ -58,7 +58,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-setup                Install CUDA 12 and Maya, build its DeepSeek engine, download 1214 Maya-M (338 GB)
   i6-maya-bench                Run Maya's own speed test on the four V100s and show where the model's memory lies
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
-  i6-maya-load [SLOTS...]      Serve with 2 and then 4 request slots, 15 minutes of four scripted agents each
+  i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
@@ -539,7 +539,7 @@ run_step() {
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     # Project Maya v1.2.45.
     local maya="$HOME/project-maya" maya_commit=db0d0a23bd89298e04249e95fef00c9a44aa09bc gpus plan other
-    local maya_url=http://127.0.0.1:18000 tries
+    local maya_url=http://127.0.0.1:18000 tries keep most
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
@@ -1390,13 +1390,19 @@ EOF
             (( $# == 0 )) || fail 'This step takes no arguments.'
             cd "$maya"
             # Maya counts the PMem that serves as memory as free RAM, and it only prefers the two DDR4 nodes for its
-            # copies of the experts. So keep the last view of the engine's memory by node and of the cards' memory.
+            # copies of the experts. So keep a view of the engine's memory by node and of the cards' memory: the fullest
+            # one, because the last one may show an engine that is already giving its memory back.
             samples=$(mktemp)
             # Away from the log pipe, so that a sleep left behind does not hold the step open.
-            { set +x; while :; do
-                if pid=$(pgrep -n -x maya-ds4); then
+            { set +x; most=0; while :; do
+                if pid=$(pgrep -n -x maya-ds4) &&
                     { numastat -p "$pid" && nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv; } \
-                        > "$samples.new" 2>&1 && mv "$samples.new" "$samples"
+                        > "$samples.new" 2>&1; then
+                    size=$(awk '$1 == "Total" { print int($NF) }' "$samples.new")
+                    if (( ${size:-0} >= most )); then
+                        most=${size:-0}
+                        mv "$samples.new" "$samples"
+                    fi
                 fi
                 sleep 20
             done; } > /dev/null 2>&1 &
@@ -1419,21 +1425,36 @@ EOF
             MAYA_UPDATE_CHECK=0 ./maya.sh --calibrate --no-start < /dev/null
             ;;
         i6-maya-load)
-            (( $# )) || set -- 2 4
-            for count in "$@"; do
-                [[ "$count" =~ ^[1-8]$ ]] || fail 'Supply numbers of request slots from 1 to 8.'
+            # A number of request slots each. With a k behind it, the conversation that a slot gives up to another
+            # request is kept, so that its next turn reads only its new text.
+            (( $# )) || set -- 4 4k
+            for mode in "$@"; do
+                [[ "$mode" =~ ^[1-8]k?$ ]] || fail 'Supply numbers of request slots from 1 to 8; a k behind one keeps the conversations.'
             done
             cd "$maya"
             mkdir -p runs
-            for count in "$@"; do
+            names=
+            for mode in "$@"; do
+                count=${mode%k}
+                keep=0
+                [[ "$mode" != *k ]] || keep=1
+                # An empty folder each time: conversations kept from an earlier run would make this one look faster.
+                data=$(mktemp -d -p "$maya/runs" "kept-p$mode-XXXXXX")
+                name="runs/p$mode-$(date +%Y%m%d-%H%M%S).json"
+                result=0
                 # Four scripted coding agents on a server with this many slots. SIGTERM stops Maya as Ctrl+C does.
-                MAYA_UPDATE_CHECK=0 ./maya.sh --parallel "$count" < /dev/null > "runs/server-p$count.log" 2>&1 &
+                MAYA_UPDATE_CHECK=0 MAYA_DS4_SLOT_KEEP=$keep MAYA_DS4_SLOT_DIR="$data" \
+                    ./maya.sh --parallel "$count" < /dev/null > "runs/server-p$mode.log" 2>&1 &
                 pid=$!
                 if maya_ready "$pid" "$maya_url"; then
                     timeout 3600 .venv/bin/python tools/agent_bench.py run --url "$maya_url" --clients 4 --seed 42 \
-                        --duration 900 --warmup 180 --label "p$count" --out "runs/p$count-$(date +%Y%m%d-%H%M%S).json" || result=$?
+                        --duration 900 --warmup 180 --label "p$mode" --out "$name" || result=$?
+                    # Why requests failed. One that is still unanswered two minutes after the end is a drain timeout.
+                    if [[ -f "$name" ]]; then
+                        jq -r '.requests[] | .error // empty' "$name" | sort | uniq -c || true
+                    fi
                 else
-                    tail -n 30 "runs/server-p$count.log"
+                    tail -n 30 "runs/server-p$mode.log"
                     result=1
                 fi
                 kill "$pid" 2>/dev/null || true
@@ -1443,8 +1464,11 @@ EOF
                     pgrep -x maya-ds4 > /dev/null || break
                     sleep 2
                 done
-                (( result == 0 )) || fail "The load test with $count slots failed: runs/server-p$count.log"
+                rm -rf "$data"
+                # A server that cannot keep up is a result too: the other settings still run.
+                (( result == 0 )) || names+=" $mode"
             done
+            [[ -z "$names" ]] || fail "Requests failed in the load test with these slots:$names. Their errors are listed above; the servers' output is in runs/."
             ;;
         i6-maya-all)
             (( $# == 0 )) || fail 'This step takes no arguments.'

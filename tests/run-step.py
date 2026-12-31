@@ -936,12 +936,16 @@ esac
 """)
     stub(root / "maya.sh", 'printf "maya.sh %s %s\\n" "$MAYA_UPDATE_CHECK" "$*" >> "$Z8_FIXTURE/build.log"\n'
          '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; echo result >> maya-bench-results.txt; sleep 1; }\n'
+         '[[ "$1" != --parallel ]] || echo "kept $MAYA_DS4_SLOT_KEEP $MAYA_DS4_SLOT_DIR" >> "$Z8_FIXTURE/kept.log"\n'
          '[[ "$1" != --parallel || -e "$Z8_FIXTURE/server-dies" ]] || exec sleep 30\n'
          'exit "$(cat "$Z8_FIXTURE/maya-exit" 2>/dev/null || echo 0)"')
     copied = "ds4: 9000 of the CPU lane's 9000 experts copied into RAM (128.0 GB, 2 NUMA parts) in 60.0 s"
     (root / "engine.log").write_text(f"ds4: loading\nds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n")
     stub(fake_bin / "pgrep", "echo 4242")
-    stub(fake_bin / "numastat", 'echo "numastat $*"')
+    stub(fake_bin / "numastat", 'echo "numastat $*"\necho x >> "$Z8_FIXTURE/samples"\n'
+         '(( $(wc -l < "$Z8_FIXTURE/samples") == 2 )) && echo "Total  55744.98  71580.62  0.00  0.00  127325.59" || '
+         'echo "Total  19374.21  36677.93  0.00  0.00  56052.14"')
+    stub(fake_bin / "sleep", '[[ "$1" != 20 ]] || exec /usr/bin/sleep 0.15\nexec /usr/bin/sleep "$@"')
     stub(fake_bin / "apt-get", record + '[[ "$1" != -s ]] || cat "$Z8_FIXTURE/apt-plan"')
     source = "Ubuntu:26.04/resolute [amd64])"
     plan = (f"Inst gcc-13 (13.4.0-10ubuntu1.1 {source}\nInst nvidia-firmware-580-580.196.11 (580.196.11-0ubuntu0.26.04.1 {source}\n"
@@ -982,10 +986,13 @@ esac
     order.unlink()
     began = time.monotonic()
     result = run("i6-maya-bench", target=build_step)
-    # The engine's own lines about its memory, then the last sample of it by node and of the cards.
+    # The engine's own lines about its memory, then the fullest sample of it by node and of the cards: the second
+    # of several here, not the last, which may show an engine that is giving its memory back.
     shown = f"ds4: tensor parallel 2 -> 1: the shapes do not split\n{copied}\n+ cat "
     assert result.returncode == 3 and shown in result.stdout and "ds4: loading" not in result.stdout, result.stdout
-    assert "\nnumastat -p 4242\ngpu-memory\n+ kernel_events\n" in result.stdout, result.stdout
+    assert len((root / "samples").read_text().splitlines()) > 3, "too few samples to tell the fullest from the last"
+    assert "\nnumastat -p 4242\nTotal  55744.98  71580.62  0.00  0.00  127325.59\ngpu-memory\n+ kernel_events\n" in result.stdout, result.stdout
+    assert "56052.14" not in result.stdout, result.stdout
     assert time.monotonic() - began < 10, "the sampler held the step open"
     (root / "maya-exit").write_text("0\n")
     result = run("i6-maya-bench", target=build_step)
@@ -993,32 +1000,52 @@ esac
     result = run("i6-maya-calibrate", target=build_step)
     assert result.returncode == 0 and order.read_text().endswith("maya.sh 0 --calibrate --no-start\n"), result.stdout
 
-    # The load test serves with each number of slots in turn, waits for an answer first, and stops the server again.
+    # The load test serves with each setting in turn, waits for an answer first, and stops the server again.
     stub(fake_bin / "pgrep", "exit 1")
     stub(fake_bin / "curl", record + """[[ ! -e "$Z8_FIXTURE/server-dies" ]] || exit 7
 case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}' ;; esac""")
     (maya / ".venv/bin").mkdir(parents=True)
-    stub(maya / ".venv/bin/python", record + 'exit "$(cat "$Z8_FIXTURE/load-exit" 2>/dev/null || echo 0)"')
-    result = run("i6-maya-load", "9", target=build_step)
-    assert result.returncode == 2 and "from 1 to 8" in result.stdout, result.stdout
+    # The stand-in for Maya's load tool writes its result file as the tool does, with two kinds of error when it fails.
+    stub(maya / ".venv/bin/python", record + """while (( $# > 1 )); do [[ "$1" != --out ]] || out=$2; shift; done
+status=$(cat "$Z8_FIXTURE/load-exit" 2>/dev/null || echo 0)
+[[ "$out" != *"$(cat "$Z8_FIXTURE/load-fails" 2>/dev/null || echo none)"-* ]] || status=1
+if (( status )); then
+    echo '{"requests": [{"t_done": 1}, {"error": "drain timeout"}, {"error": "timed out"}, {"error": "drain timeout"}]}' > "$out"
+else
+    echo '{"requests": [{"t_done": 1}]}' > "$out"
+fi
+exit "$status"
+""")
+    for wrong in ("9", "0k", "4x"):
+        result = run("i6-maya-load", wrong, target=build_step)
+        assert result.returncode == 2 and "from 1 to 8" in result.stdout, result.stdout
     order.unlink()
     result = run("i6-maya-load", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line for line in order.read_text().splitlines() if not line.startswith("curl -fsS -m 10 ")]
-    assert len(lines) == 6 and [lines[0], lines[3]] == ["maya.sh 0 --parallel 2", "maya.sh 0 --parallel 4"], lines
+    assert len(lines) == 6 and [lines[0], lines[3]] == ["maya.sh 0 --parallel 4"] * 2, lines
     asked = '"model":"deepseek-1214"'
     assert all(asked in lines[n] and lines[n].endswith(" http://127.0.0.1:18000/v1/chat/completions") for n in (1, 4)), lines
     wanted = "python tools/agent_bench.py run --url http://127.0.0.1:18000 --clients 4 --seed 42 --duration 900 --warmup 180"
-    assert all(lines[n].startswith(f"{wanted} --label p{slots} --out runs/p{slots}-") for n, slots in ((2, 2), (5, 4))), lines
+    assert all(lines[n].startswith(f"{wanted} --label p{mode} --out runs/p{mode}-") for n, mode in ((2, "4"), (5, "4k"))), lines
+    # Only the second server keeps conversations, each in a folder of its own that is gone afterwards.
+    kept = [line.split() for line in (root / "kept.log").read_text().splitlines()]
+    assert [line[1] for line in kept] == ["0", "1"] and kept[0][2] != kept[1][2], kept
+    assert all(line[2].startswith(f"{maya}/runs/kept-p") and not Path(line[2]).exists() for line in kept), kept
     assert not subprocess.run(["pgrep", "-f", f"{maya}/maya.sh"], capture_output=True).stdout, "a server was left running"
-    (root / "load-exit").write_text("1\n")
-    result = run("i6-maya-load", "4", target=build_step)
-    assert result.returncode == 2 and "The load test with 4 slots failed" in result.stdout, result.stdout
-    (root / "load-exit").unlink()
+    # Failed requests with the first setting: their kinds are counted, the second setting still runs, and the step fails.
+    (root / "load-fails").write_text("p2\n")
+    order.unlink()
+    result = run("i6-maya-load", "2", "4k", target=build_step)
+    assert result.returncode == 2 and "Requests failed in the load test with these slots: 2. " in result.stdout, result.stdout
+    assert re.search(r"\n +2 drain timeout\n +1 timed out\n", result.stdout), result.stdout
+    assert [line for line in order.read_text().splitlines() if line.startswith("maya.sh ")] == ["maya.sh 0 --parallel 2", "maya.sh 0 --parallel 4"]
+    (root / "load-fails").unlink()
     (root / "server-dies").touch()
     order.unlink()
     result = run("i6-maya-load", "2", target=build_step)
     assert result.returncode == 2 and "agent_bench" not in order.read_text(), result.stdout + order.read_text()
+    assert "these slots: 2. " in result.stdout, result.stdout
     (root / "server-dies").unlink()
 
     # All of it in one go: the speed test before and after the calibration, then the load test.
@@ -1032,7 +1059,7 @@ case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}
     result = run("i6-maya-all", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
     stages = [line.split(" ", 2)[2].split(" --model")[0] for line in order.read_text().splitlines() if line.startswith("maya.sh ")]
-    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 2", "--parallel 4"], stages
+    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 4", "--parallel 4"], stages
     assert "\nresult\nresult\n+ step=i6-maya-load\n" in result.stdout and "\n===== i6-maya-load at " in result.stdout, result.stdout
     assert "is-active z8-cpu-power-limit.service" in (root / "systemctl.log").read_text()
     # A lost SSH connection closes the terminal in the middle: the run goes on to its end and keeps its log.
@@ -1049,11 +1076,11 @@ case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}
         assert time.monotonic() < deadline, "the run did not end after the terminal had closed"
         time.sleep(0.2)
     stages = [line.split(" ", 2)[2].split(" --model")[0] for line in order.read_text().splitlines() if line.startswith("maya.sh ")]
-    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 2", "--parallel 4"], stages
+    assert stages == ["--setup --yes --plain", "--bench", "--calibrate --no-start", "--bench", "--parallel 4", "--parallel 4"], stages
     logged = max(logs.glob("i6-maya-all-*.log"), key=lambda path: path.stat().st_mtime).read_text()
     assert "\n===== i6-maya-load at " in logged and "\nFinished i6-maya-all: exit 0, " in logged, logged[-600:]
     stub(fake_bin / "apt-get", record)
-    for tool in ("git", "pgrep", "numastat"):
+    for tool in ("git", "pgrep", "numastat", "sleep"):
         (fake_bin / tool).unlink()
 
     for tool in ("curl", "xfs_io", "docker", "zstd", "sha256sum"):
