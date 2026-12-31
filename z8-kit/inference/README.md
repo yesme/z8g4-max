@@ -81,7 +81,30 @@ bash host/run-step.sh i6-maya-read
 bash host/run-step.sh i6-maya-read 'DS4_CHUNK_AUTO=1' 'DS4_CHUNK_AUTO=1 DS4_YOCO_FLOW=1'
 ```
 
-**第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
+**实测（2027-01-01）：这两个设置都不开。**
+
+| 设置 | 读 2K | 读 8K | 生成 |
+| --- | --- | --- | --- |
+| 不改 | 129 tok/s | 340 tok/s | 49.4 tok/s |
+| `DS4_FLOW_COPY_DMA=1` | 128 | 340 | 46.7 |
+| `DS4_CHUNK_AUTO=1` | 127 | 240 | 46.6 |
+| 两项都开 | 127 | 238 | 46.7 |
+
+DMA 没有变化，切小块让 8K 读入慢了 29%。随后用不改的设置重跑带会话保留的压测，结果与前一次一致：36 个请求，合计 6.2 tok/s，首字等待中位数 42 秒。
+
+各次冷读的耗时能用同一个算式对上：每张卡处理一块约 3.3 秒固定时间加每 token 0.34 毫秒，四张卡接力是四倍。2K、8K、16K 各一块，算出 16、24、35 秒，实测 15.9、24.1、35.2 秒；8K 切成 8 块是 11 段各约 3.1 秒，实测 34.1 秒。所以每次读入约 13 秒的固定开销，块切得越多付得越多。这 13 秒里是什么，还没有实测。
+
+**层内拆（tensor parallel）也不值得。** 用 `MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1` 跑 `i6-maya-calibrate`，三种分法都成了组：
+
+| 分法 | 生成 | 读 16K |
+| --- | --- | --- |
+| `--tp 1`，每卡一段层 | 44.8 tok/s | 464 tok/s |
+| `--tp 2`，两组各两张卡 | 41.2 | 493 |
+| `--tp 4`，四张卡合算每一层 | 45.3 | 464 |
+
+`--tp 2` 读入快 6%、生成慢 8%，`--tp 4` 与现在没有差别，配置保持 `--tp 1`。这也说明固定开销不能简单归因于四条 PCIe 链路轮流传输：若是那样，合算时四条链路同时传，读入应明显变快。 [层内拆的说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-tensor-parallel-2-on-mayas-own-quants)
+
+**第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。切块本身要多付固定开销，按上面的算式估计长提示词只能快 5% 到 20%，没有测。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
 
 **对照 Strata 0.2.48：没有可以拿来的东西。** 它的 DeepSeek 引擎移植自 Maya，代码量不到一半。0.2.44 之后它在多卡读提示词上加了两样：自动把提示词切成两三块让各卡同时工作，相当于 Maya 的 `DS4_CHUNK_AUTO`；提示词缓冲区借用专家槽位，Maya 已有 `DS4_BORROW`。跳层在 Strata 里仍限于单卡或后半段在同一张卡，没有 `DS4_YOCO_FLOW` 这样的开关。0.2.47 的 DeepSeek 提速来自收回闲置的中转槽位，发布说明给的是两张 3090 上读入快 12%。0.2.48 的发布说明没有 DeepSeek 的条目。 [Strata 的切块规则](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L15006-L15044) · [Strata 的跳层条件](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L14946-L14961) · [Strata 0.2.47 发布说明](https://github.com/Niko1221/Strata/releases/tag/v0.2.47)
 
@@ -101,8 +124,8 @@ Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每
 按预期收益和把握排序，一次只动一项：
 
 1. **`i6-maya-calibrate`**，上面第三步。已测，没有可改的。
-2. **多人并发。** 槽数不少于同时在线的 Agent 数，开会话保留，保留目录放模型卷；读提示词的两个设置按 `i6-maya-read` 的结果定。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
-3. **让同一层跨卡合算。** Maya 自家的 GGUF 默认分不成组，日志会写 `tensor parallel 2 -> 1`，四张卡各管一段层。`MAYA_DS4_TP_GGUF_UNEVEN=1` 允许按整块不均分来成组，本机四卡有 NVLink，值得对比读提示词和生成两项速度。 [设置说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
+2. **多人并发。** 槽数不少于同时在线的 Agent 数，开会话保留，保留目录放模型卷；读提示词的两个设置实测无益，不开。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
+3. **让同一层跨卡合算。** 已测，没有收益，见上面的实测。Maya 自家的 GGUF 默认分不成组，四张卡各管一段层；`MAYA_DS4_TP_GGUF_UNEVEN=1` 允许按整块不均分来成组。 [设置说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
 4. **给专家拷贝预留 2 MiB 大页。** 在两个 DDR4 节点上预留后，拷贝一定落在 DDR4，锁页的地址翻译也少 512 倍。代价是这部分内存在预留期间别的程序用不了。 [大页池](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L13143-L13149)
 5. **换 Maya-S 对比。** 太慢时再试。S 与 M 的两个 Engram 分片是同一份文件，只需多下 S 的四个模型分片，约 149 GB。
 
