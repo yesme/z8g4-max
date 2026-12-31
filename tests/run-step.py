@@ -938,6 +938,10 @@ esac
          'dma=${DS4_FLOW_COPY_DMA:-0} cut=${DS4_CHUNK_AUTO:-0}\n'
          '[[ "$1" != --bench && "$1" != --parallel ]] || echo "${1#--} $dma $cut" >> "$Z8_FIXTURE/settings.log"\n'
          '[[ "$1" != --bench || $cut != 1 || ! -e "$Z8_FIXTURE/cut-fails" ]] || exit 3\n'
+         # A speed test with a config of its own: the engine arguments in it, and which settings came with it.
+         '[[ "${2:-}" != --config ]] || echo "layout $(jq -c .args "$3") ${DS4_AR_P2P:-0}${DS4_FLOW_TP:-0}'
+         '${MAYA_DS4_TP_GGUF_UNEVEN:-0}${DS4_PROF:-0}${DS4_FLOW_STATS:-0}" >> "$Z8_FIXTURE/layout.log"\n'
+         '[[ "$1" != --bench || "${DS4_AR_P2P:-0}" != 1 || ! -e "$Z8_FIXTURE/direct-fails" ]] || exit 3\n'
          'bonus=0; [[ $dma$cut != 00 || ! -e "$Z8_FIXTURE/unchanged-wins" ]] || bonus=900\n'
          # A result line as Maya writes it. The 8K prompt reads fastest with the smaller chunks alone.
          '[[ "$1" != --bench ]] || { cp "$Z8_FIXTURE/engine.log" maya-bench.log; echo "result | decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K '
@@ -1105,6 +1109,42 @@ exit "$status"
     assert result.returncode == 2 and "No speed test gave a result." in result.stdout, result.stdout
     assert settings.read_text().splitlines() == ["bench 0 0", "bench 1 0", "bench 0 1", "bench 1 1"], settings.read_text()
     (root / "maya-exit").write_text("0\n")
+    (root / "quick").unlink()
+
+    # The two layouts: a speed test of each with a copy of the config that names its grouping, the engine's own lines
+    # after each, and Maya's config left as it was.
+    config, layouts = maya / "maya-deepseek-1214-maya-m.json", ("pipeline", "together-host", "together-nvlink")
+    result = run("i6-maya-layout", target=build_step)
+    assert result.returncode == 2 and "config is missing" in result.stdout, result.stdout
+    original = '{"exe": "x", "args": ["--pack", "p", "--tp", "2", "--parallel", "4"]}\n'
+    config.write_text(original)
+    (root / "quick").touch()
+    order.unlink()
+    result = run("i6-maya-layout", "4", target=build_step)
+    assert result.returncode == 2 and not order.exists(), result.stdout
+    result = run("i6-maya-layout", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    with_tp = lambda tp: f'layout ["--pack","p","--tp","{tp}","--parallel","4"] '
+    assert (root / "layout.log").read_text().splitlines() == [with_tp(1) + "00011", with_tp(4) + "01111", with_tp(4) + "11111"]
+    assert config.read_text() == original and not list((maya / "runs").glob("layout-*.json"))
+    assert all((maya / "runs" / f"layout-{name}.log").read_text() == (root / "engine.log").read_text() for name in layouts)
+    assert [line for line in order.read_text().splitlines() if line.startswith("maya.sh ")] == [
+        f"maya.sh 0 --bench --config {maya}/runs/layout-{name}.json" for name in layouts], order.read_text()
+    assert result.stdout.count("\nds4: tensor parallel 2 -> 1: the shapes do not split\n") == 3, result.stdout
+    assert result.stdout.count("\nds4 prompt stream, CUDA3: 8192 tokens in 9000 ms; 700 experts streamed\n") == 3, result.stdout
+    table = "".join(f"| decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K 334.5 | {name}\n" for name in layouts)
+    assert f"\n\n{table}+ " in result.stdout, result.stdout
+    # A config that names no grouping gets one. A layout whose speed test fails is named, after the others ran, and
+    # keeps no log from an earlier run.
+    config.write_text('{"args": ["--pack", "p"]}\n')
+    (root / "direct-fails").touch()
+    (root / "layout.log").unlink()
+    result = run("i6-maya-layout", target=build_step)
+    assert result.returncode == 2 and "failed with these layouts: together-nvlink. " in result.stdout, result.stdout
+    assert (root / "layout.log").read_text().splitlines()[0] == 'layout ["--pack","p","--tp","1"] 00011', (root / "layout.log").read_text()
+    assert "\n| the speed test failed with exit status 3 | together-nvlink\n" in result.stdout, result.stdout
+    assert sorted(path.name for path in (maya / "runs").glob("layout-*")) == ["layout-pipeline.log", "layout-together-host.log"]
+    (root / "direct-fails").unlink()
     (root / "quick").unlink()
 
     # All of it in one go: the speed test before and after the calibration, then the load test.
