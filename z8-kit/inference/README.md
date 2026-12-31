@@ -37,7 +37,30 @@ bash host/run-step.sh i6-maya-load
 
 第三步让 Maya 自己调两项只能在启动时定的设置：几张卡合算一层（`--tp`），以及 CPU 专家用多少线程。每种组合启动一次引擎，留下最快的，然后再测一次速作对比。 [校准做什么](https://github.com/mw00/project-maya/blob/v1.2.45/tools/calibrate_ds4_tp.py#L1-L20)
 
-最后一步是多人压测：先后用 2 个和 4 个并发槽启动服务，各让 Maya 自带的 4 个脚本化编程 Agent 跑 15 分钟，前 3 分钟算预热。它报告每路生成速度、首字等待和总吞吐，结果在 `~/project-maya/runs/`。这一步在没有显卡的环境里只验证了流程，没有对着真的服务跑过。 [压测说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/AGENT_BENCH.md)
+最后一步是多人压测：让 Maya 自带的 4 个脚本化编程 Agent 跑 15 分钟，前 3 分钟算预热，先后对两种服务各跑一遍：4 个并发槽，以及 4 个并发槽加会话保留（参数写作 `4k`）。它报告每路生成速度、首字等待和总吞吐，结果在 `~/project-maya/runs/`。有请求失败时照样跑完其余设置，打印各类错误的条数，最后才报失败；结束后两分钟仍没答完的请求记为 `drain timeout`。 [压测说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/AGENT_BENCH.md)
+
+### 本机实测（2026-12-31）
+
+下载 338 GB 经 Wi-Fi 用了 14 小时，编译 6 分 20 秒，装载模型 45 秒。
+
+| 项目 | 结果 |
+| --- | --- |
+| 单路生成，带 DSpark 草稿 | 合计 45.2 tok/s：聊天 34.1，代码 49.6，工具调用 59.5 |
+| 单路生成，不带草稿 | 合计 30.1 tok/s |
+| `--bench` 的生成速度 | 两次的中位数是 54.2 和 41.6 tok/s，单次在 37.0 到 59.3 之间 |
+| 冷读提示词 | 2K 约 130 tok/s，8K 约 340 tok/s，16K 463 tok/s |
+| 校准 | 没有可改的：三种 `--tp` 实际都是每卡一组，39 线程与 52 线程一样快 |
+| 引擎内存 | 127 GB，全在 DDR4：节点 0 是 55.7 GB，节点 1 是 71.6 GB，PMem 节点为 0 |
+| 显存 | 四张 V100 各用 15.7 到 15.9 GB |
+| 4 个 Agent 压 2 个槽 | 过载：合计 3.2 tok/s，首字等待中位数 244 秒，每路生成中位数 5.7 tok/s，16 个请求里 4 个失败 |
+
+`--bench` 每次只答三题、每题 256 个 token，两次之间差两成多，所以单路速度以安装时那次三类各 384 个 token 的测量为准。
+
+**2 个槽带不动 4 个 Agent，原因是换入换出。** 槽不够时，新请求占用最久没用的那个槽，原来的对话下次回来要从头重读。Agent 的系统提示词有 30K，按本机的读入速度重读一次要一分钟以上；而有提示词在读时，正在生成的请求每读一段才写一个 token。 [槽的分配与分段读入](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
+
+所以槽数不应少于同时在线的 Agent 数。Agent 另有定期的检查请求也要占槽，`MAYA_DS4_SLOT_KEEP=1` 把被挤出去的对话整份留下，回来时只读新增部分，这两项的效果由上面的压测对比。 [会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-conversations-kept-an-agents-parent-and-workers-on-one-model)
+
+第一次测速打印的内存只有 56 GB，是取样落在引擎退出的那几秒；现在保留各次取样里最满的一次。
 
 ### 内存落在哪里
 
@@ -46,21 +69,21 @@ bash host/run-step.sh i6-maya-load
 - **Maya 把 kmem 的 PMem 也算作可用内存。** 它读的是全机 `MemAvailable`，本机约 1.2 TB，所以总会判定“放得下”并全部拷贝。这正是想要的结果，模型文件在 DAX 上，原地读就是 PMem 的速度。 [可用内存的算法](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L407-L419)
 - **两路 DDR4 只是“优先”，不是“必须”。** 某一路的 DDR4 不够时，内核会把剩下的页放到别的节点，可能是 PMem，锁页后也不会再迁回。Maya 这样做是为了避免进程被内核杀掉。给进程加 `numactl --membind` 管不住这些拷贝，它们有自己的节点策略；要硬性限制得用 cgroup 的 `AllowedMemoryNodes`。 [分配方式](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_os.hpp#L590-L608)
 
-Maya-M 要拷进内存的专家约 130 GB，每路约 65 GB，空闲的机器每路 96 GiB 放得下。`i6-maya-bench` 结束时会打印三样证据：引擎自己报告的拷贝数量和分卡方式，引擎进程在各 NUMA 节点上的内存（`numastat`，节点 0、1 是 DDR4，其余是 PMem），以及各卡显存占用。节点 2、3 上若有几十 GB，说明专家落到了 PMem，定正式服务时就给 `z8-infer.service` 加 `AllowedMemoryNodes`。
+Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每路 96 GiB 放得下，实测没有一页落到 PMem。`i6-maya-bench` 结束时会打印三样证据：引擎自己报告的拷贝数量和分卡方式，引擎进程在各 NUMA 节点上的内存（`numastat`，节点 0、1 是 DDR4，其余是 PMem），以及各卡显存占用。节点 2、3 上若有几十 GB，说明专家落到了 PMem，定正式服务时就给 `z8-infer.service` 加 `AllowedMemoryNodes`。
 
 ### 测完基线后可调的项
 
 按预期收益和把握排序，一次只动一项：
 
-1. **`i6-maya-calibrate`**，上面第三步。
-2. **多人并发。** 按 `i6-maya-load` 的结果在 2 路和 4 路之间选；被挤出去的会话用 `MAYA_DS4_SLOT_KEEP=1` 保留，目录放模型卷。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
+1. **`i6-maya-calibrate`**，上面第三步。已测，没有可改的。
+2. **多人并发。** 槽数不少于同时在线的 Agent 数，是否加会话保留按 `i6-maya-load` 的对比定；正式服务的保留目录放模型卷。 [并发与会话保留](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-v41-flash-several-requests-at-once)
 3. **让同一层跨卡合算。** Maya 自家的 GGUF 默认分不成组，日志会写 `tensor parallel 2 -> 1`，四张卡各管一段层。`MAYA_DS4_TP_GGUF_UNEVEN=1` 允许按整块不均分来成组，本机四卡有 NVLink，值得对比读提示词和生成两项速度。 [设置说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
 4. **给专家拷贝预留 2 MiB 大页。** 在两个 DDR4 节点上预留后，拷贝一定落在 DDR4，锁页的地址翻译也少 512 倍。代价是这部分内存在预留期间别的程序用不了。 [大页池](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L13143-L13149)
 5. **换 Maya-S 对比。** 太慢时再试。S 与 M 的两个 Engram 分片是同一份文件，只需多下 S 的四个模型分片，约 149 GB。
 
 不升级 Maya：v1.2.46 到 v1.2.48 只改了 Mistral 5 Nano 的引擎。v1.2.45 已含 v1.2.42 对多卡长提示词丢前文的修复。 [更新记录](https://github.com/mw00/project-maya/blob/main/CHANGELOG.md) · [长提示词修复](https://github.com/mw00/project-maya/issues/2217)
 
-**没有人报告过四张 16 GB V100 跑 1214 的速度。** 最接近的几组：8 张 V100 共 176 GB 显存、专家基本全在显卡上，普通文本 45.5 tok/s；一张 32 GB 的 4080 加 64 核 EPYC 和 256 GB DDR4，Maya-M 54.3 tok/s；两张 R9700 加双路老 Xeon，Maya-M 30.7 tok/s。本机的数以 `i6-maya-bench` 为准。 [8×V100 报告](https://github.com/gngglobetech/video-10-benchmarks) · [Maya 实测表](https://github.com/mw00/project-maya/blob/v1.2.45/README.md#how-fast-is-it)
+**没有人报告过四张 16 GB V100 跑 1214 的速度。** 最接近的几组：8 张 V100 共 176 GB 显存、专家基本全在显卡上，普通文本 45.5 tok/s；一张 32 GB 的 4080 加 64 核 EPYC 和 256 GB DDR4，Maya-M 54.3 tok/s；两张 R9700 加双路老 Xeon，Maya-M 30.7 tok/s。本机的数见上面的实测。 [8×V100 报告](https://github.com/gngglobetech/video-10-benchmarks) · [Maya 实测表](https://github.com/mw00/project-maya/blob/v1.2.45/README.md#how-fast-is-it)
 
 这条路在 Ubuntu 26.04 的目录树里预演过：Maya 的检查认出四张 V100、CUDA 12.4 和 g++，`maya-ds4` 为 `sm_70` 编译通过。预演环境没有显卡，下载、装载和测速只能在本机验证。
 
