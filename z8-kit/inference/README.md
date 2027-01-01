@@ -185,7 +185,28 @@ Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每
 4. **给专家拷贝预留 2 MiB 大页。** 在两个 DDR4 节点上预留后，拷贝一定落在 DDR4，锁页的地址翻译也少 512 倍。代价是这部分内存在预留期间别的程序用不了。 [大页池](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L13143-L13149)
 5. **换 Maya-S 对比。** 太慢时再试。S 与 M 的两个 Engram 分片是同一份文件，只需多下 S 的四个模型分片，约 149 GB。
 
-不升级 Maya：v1.2.46 到 v1.2.48 只改了 Mistral 5 Nano 的引擎。v1.2.45 已含 v1.2.42 对多卡长提示词丢前文的修复。 [更新记录](https://github.com/mw00/project-maya/blob/main/CHANGELOG.md) · [长提示词修复](https://github.com/mw00/project-maya/issues/2217)
+不升到 v1.2.48：v1.2.46 到 v1.2.48 只改了 Mistral 5 Nano 的引擎。v1.2.45 已含 v1.2.42 对多卡长提示词丢前文的修复。 [1.x 更新记录](https://github.com/mw00/MayaEngine/blob/v1.2.48/CHANGELOG.md) · [长提示词修复](https://github.com/mw00/project-maya/issues/2217)
+
+### Maya 2（2027-01-01 评估）：暂不升级
+
+Maya 在 2026-12-31 发布 v2.0.0、次日发布 v2.0.1，仓库改名 MayaEngine。这是重写：每个模型一个引擎的做法取消，旧的 DeepSeek 引擎（`src/ds4`，9.2 万行）整体删除，换成通用引擎 `maya-core` 加一个 761 行的 DeepSeek 模块。1.x 不再更新。 [v2 更新记录](https://github.com/mw00/MayaEngine/blob/v2.0.1/CHANGELOG.md)
+
+它有本机想要的东西：
+
+- **卡间对称汇总是自带的，而且是默认。** 卡与卡全互联时，各卡一跳直接读其他卡的数据；否则退到经主机汇总。这就是上面那份补丁在 1.2.45 上做的事。 [汇总方式](https://github.com/mw00/MayaEngine/blob/v2.0.1/maya-core/gpu/q4g_tp_allreduce.h#L5-L24)
+- **长提示词跳过后半段的层是模块自带的策略**，不再取决于层怎么分。
+- **启动快。** 作者在 9 张卡上测，就绪 4.5 秒，旧引擎 40 秒以上。V100 是作者的验证机型之一（3 张 32 GB）。 [切换记录](https://github.com/mw00/MayaEngine/blob/v2.0.1/docs/maya-core/CUTOVER_PARITY_RECORDS.md)
+
+但对这台机器和这个模型，v2.0.1 现在还不是升级：
+
+- **安装目录里没有 Maya-M。** v2 的 DeepSeek 只列了 Maya-XS 和 Maya-S。引擎内核认得 Maya-M 用的张量类型，但安装流程不认这一档。 [v2 的量化清单](https://github.com/mw00/MayaEngine/blob/v2.0.1/maya_app/install/_hf_catalog.py#L149-L166)
+- **DeepSeek 的草稿模型在显卡上还不能用。** v2.0.1 的发布说明把它列为已知限制，留给 v2.0.2。本机草稿模型让生成从 30 提到 45 tok/s。 [v2.0.1 发布说明](https://github.com/mw00/MayaEngine/releases/tag/v2.0.1) · [草稿被关掉的报告](https://github.com/mw00/MayaEngine/issues/2466)
+- **专家在内存里时有人报告大幅变慢。** 一张 A40 上同一个模型从 27 到 35 tok/s 掉到 6.5 到 7.6，作者确认是内存专家这条路的问题，v2.0.1 修了一部分。本机 116 GB 专家在内存里，走的正是这条路。v2 还没有任何 V100 跑 DeepSeek 的数字。 [变慢的报告](https://github.com/mw00/MayaEngine/issues/2465)
+- **作者自己的切换记录里 DeepSeek 还是“部分通过”：** 正式对比里生成速度是旧引擎的 92.6%，质量对比（KLD）待做。
+- **v2.0.1 才修掉 V100 上 IQ2_XXS 模型的一个崩溃**，Maya-M 有这种张量。
+- **调优要重来。** 旧引擎的 DeepSeek 设置有 709 个，v2 剩 91 个，本文用过的 `DS4_FLOW`、`MAYA_DS4_SLOT_KEEP` 等都没有了；命令也换了（`./setup.sh --model ds4 --quant …`、`./maya.sh launch`），本套件的 i6 步骤都要改写。
+
+做法：1.2.45 继续用。等 v2 同时满足三条再并排试装，不动现有目录，模型文件可以直接复用：DeepSeek 的草稿模型修好；Maya-M 进了安装清单，或者本机改用 Maya-S；有人报告了 V100 上 DeepSeek 的速度。在那之前，先用 `i6-nvlink` 弄清本机卡间直访稳不稳：v2 在全互联的卡上默认就会用它。
 
 **没有人报告过四张 16 GB V100 跑 1214 的速度。** 最接近的几组：8 张 V100 共 176 GB 显存、专家基本全在显卡上，普通文本 45.5 tok/s；一张 32 GB 的 4080 加 64 核 EPYC 和 256 GB DDR4，Maya-M 54.3 tok/s；两张 R9700 加双路老 Xeon，Maya-M 30.7 tok/s。本机的数见上面的实测。 [8×V100 报告](https://github.com/gngglobetech/video-10-benchmarks) · [Maya 实测表](https://github.com/mw00/project-maya/blob/v1.2.45/README.md#how-fast-is-it)
 
