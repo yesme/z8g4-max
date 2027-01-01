@@ -104,7 +104,7 @@ DMA 没有变化，切小块让 8K 读入慢了 29%。随后用不改的设置�
 
 `--tp 2` 读入快 6%、生成慢 8%，`--tp 4` 与现在没有差别，配置保持 `--tp 1`。这也说明固定开销不能简单归因于四条 PCIe 链路轮流传输：若是那样，合算时四条链路同时传，读入应明显变快。 [层内拆的说明](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-tensor-parallel-2-on-mayas-own-quants)
 
-**那次层内拆没有用上 NVLink。** 合算的几张卡每层要把各自的部分结果加起来，Maya 默认让这些数经主机内存往返；`DS4_AR_P2P=1` 才把它们放在组里第一张卡的显存里，其余的卡经卡间直连去取。本机四张 V100 两两之间各有两条 NVLink。`i6-maya-layout` 把两种情况各测一次速：按层流水、四张卡合算经主机，共约 8 分钟，不含压测。
+**那次层内拆没有用上 NVLink。** 合算的几张卡每层要把各自的部分结果加起来，Maya 默认让这些数经主机内存往返；`DS4_AR_P2P=1` 才把它们放在组里第一张卡的显存里，其余的卡经卡间直连去取。本机四张 V100 两两之间各有两条 NVLink。`i6-maya-layout` 把两种情况各测一次速：按层流水（`pipeline`）、四张卡合算经主机（`together`），共约 8 分钟，不含压测。也可以点名要测的分法，每种约 4 分钟：`pipeline-direct` 是流水加 `DS4_FLOW=0`；`together-direct` 是合算但提示词不走流式传输，这是 Maya 对合算的默认；`mesh-push`、`mesh-pull` 和带 `-flow` 的两种要先打下面的补丁。
 
 **不要开 `DS4_AR_P2P=1`。** 2027-01-01 用它测四张卡合算经 NVLink 时，读完 2K 提示词（166 tok/s，流水是 129）后，在第一个 8K 提示词中途整机失去响应，SSH 断开，只能断电重启。原因还没有从日志确认，这一组已从步骤里拿掉。
 
@@ -127,6 +127,38 @@ bash host/run-step.sh i6-nvlink
 ```
 
 测试期间它让内核在检测到死锁时 30 秒后自动重启，结束后恢复原设置；内核察觉不到的卡死仍然要按电源键。
+
+**先试 `DS4_FLOW=0`。** 这个开关在 v1.2.45 源码里有，文档没写：设为 0 后，提示词里的专家不走流式传输，改由锁页内存直接送。跳层被禁用的条件只对流式传输成立，所以关掉以后按层流水也能跳层，而且切点可以落在块的中间，不必切小块。有人在三张 32 GB 的 V100 上用同一个模型实测：读 8K 从 661 提到 838 tok/s，读 16K 从 660 提到 976。本机用现成的步骤对比：
+
+```bash
+bash host/run-step.sh i6-maya-read '' 'DS4_FLOW=0'
+```
+
+[三张 V100 的报告](https://github.com/mw00/MayaEngine/issues/1972) · [开关的位置](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L7576)
+
+### 卡间对称汇总（补丁）
+
+四张卡合算时，每层要把各卡的部分结果加起来。v1.2.45 有三条路：经主机内存；`DS4_AR_P2P=1` 把缓冲区放在组里第一张卡上，其余的卡都去找它；两张卡一组时另有一条卡间直连。三张以上、每一对卡之间直接交换的做法，Maya 里没有：最接近的是一个未合并的提交，把卡按 NVLink 配对，对内直连，对间仍经主机。 [未合并的配对方案](https://github.com/mw00/MayaEngine/pull/1162) · [两卡直连的约定](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_kernels.cuh#L728-L746)
+
+vLLM、SGLang 和 TensorRT-LLM 都有这种汇总：每张卡直接读其他卡的缓冲区，支持 2、4、6、8 张卡，两张以上要求全互联；小数据每张卡把别人的整份读来相加，大数据先分片求和再互相收集；卡之间用显存里的标志位互相等待。 [vLLM 的内核](https://github.com/vllm-project/vllm/blob/main/csrc/custom_all_reduce.cuh) · [TensorRT-LLM 的内核](https://github.com/NVIDIA/TensorRT-LLM/blob/main/cpp/tensorrt_llm/kernels/customAllReduceKernels.cu)
+
+`inference/maya-mesh-allreduce.patch` 给 Maya v1.2.45 加上这条路，用 `MAYA_DS4_AR_MESH=push` 或 `pull` 打开，不设就和原来完全一样：
+
+- **任意张卡。** 2 到 16 张走同一个内核，没有哪张卡是特殊的。每张卡有一块自己的缓冲区，只授权给同组的其他卡，不开放整张卡的显存。
+- **两种走法。** `push`：每张卡把自己的部分结果写进其他各卡的缓冲区，各卡把收到的相加；`pull`：每张卡写进自己的缓冲区，其他卡来读。标志位一律写到等待方的显存里，所以等待只读本地。
+- **每张卡结果逐位相同。** 各卡按成员顺序相加，自己那份取自本地。
+- **不会无限等。** 每次等待有上限（`DS4_PEER_AR_TIMEOUT_S`，60 秒），超时置错，引擎在每轮结束时检查，和两卡直连的约定一样。内核在任何一张卡开始等待之前就在每张卡上加载好；Maya 只给两卡的内核做了这一步。 [加载时死等的说明](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_kernels.cu#L9144-L9147)
+- **启用前自检。** 引擎启动时让每张卡对一行小整数做四次汇总，每张卡的结果都要和主机算的一致，否则这一组保持原来的走法，日志写明原因。
+- **一行数据分段汇总。** 每段 8 MiB 的浮点数（`DS4_AR_MESH_PIECE_MIB`），4 张卡 `push` 时每张卡约占 68 MiB 显存。
+
+打补丁并编译，约十几分钟；`off` 撤掉补丁并编译回原样：
+
+```bash
+bash host/run-step.sh i6-maya-mesh
+bash host/run-step.sh i6-maya-layout together-direct mesh-push mesh-pull
+```
+
+补丁版引擎在 Ubuntu 26.04 的目录树里用 CUDA 12.4 为 `sm_70` 编译、链接通过，补丁能打上也能撤回。**它没有在显卡上运行过**，第一次运行就是本机。测 mesh 分法时，步骤让内核在检测到死锁时 30 秒后自动重启；引擎日志里没有 `mesh all-reduce` 这一行就判这一项失败，免得把别的走法的数当成它的。
 
 **第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。切块本身要多付固定开销，按上面的算式估计长提示词只能快 5% 到 20%，没有测。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
 

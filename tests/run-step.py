@@ -930,6 +930,16 @@ esac
     # Maya gets the four V100s by their numbers, whichever number the P1000 has, and only beside the 580 driver.
     maya, commit, v100 = root / "project-maya", "db0d0a23bd89298e04249e95fef00c9a44aa09bc", "Tesla V100-SXM2-16GB"
     stub(fake_bin / "git", record + """
+if [[ "$1" == apply ]]; then
+    [[ ! -e "$Z8_FIXTURE/patch-broken" ]] || exit 1
+    case "$*" in
+        *--reverse*--check*) [[ -e "$Z8_FIXTURE/patch-in" ]] ;;
+        *--check*) [[ ! -e "$Z8_FIXTURE/patch-in" ]] ;;
+        *--reverse*) rm "$Z8_FIXTURE/patch-in" ;;
+        *) touch "$Z8_FIXTURE/patch-in" ;;
+    esac
+    exit
+fi
 case "${3:-}" in
     rev-parse) cat "$Z8_FIXTURE/maya-head" 2>/dev/null || true ;;
     checkout) cp "$Z8_FIXTURE/maya.sh" "$2/maya.sh" ;;
@@ -1019,7 +1029,8 @@ esac
 case "$*" in *' -d '*) ;; */v1/models) echo '{"data": [{"id": "deepseek-1214"}]}' ;; esac""")
     (maya / ".venv/bin").mkdir(parents=True)
     # The stand-in for Maya's load tool writes its result file as the tool does, with two kinds of error when it fails.
-    stub(maya / ".venv/bin/python", record + """while (( $# > 1 )); do [[ "$1" != --out ]] || out=$2; shift; done
+    stub(maya / ".venv/bin/python", record + """if [[ "$1" == -c ]]; then cat "$Z8_FIXTURE/source-hash"; exit; fi
+while (( $# > 1 )); do [[ "$1" != --out ]] || out=$2; shift; done
 status=$(cat "$Z8_FIXTURE/load-exit" 2>/dev/null || echo 0)
 [[ "$out" != *"$(cat "$Z8_FIXTURE/load-fails" 2>/dev/null || echo none)"-* ]] || status=1
 if (( status )); then
@@ -1115,7 +1126,7 @@ exit "$status"
 
     # The two layouts: a speed test of each with a copy of the config that names its grouping, the engine's own lines
     # after each, and Maya's config left as it was.
-    config, layouts = maya / "maya-deepseek-1214-maya-m.json", ("pipeline", "together-host")
+    config, layouts = maya / "maya-deepseek-1214-maya-m.json", ("pipeline", "together")
     result = run("i6-maya-layout", target=build_step)
     assert result.returncode == 2 and "config is missing" in result.stdout, result.stdout
     original = '{"exe": "x", "args": ["--pack", "p", "--tp", "2", "--parallel", "4"]}\n'
@@ -1123,7 +1134,7 @@ exit "$status"
     (root / "quick").touch()
     order.unlink()
     result = run("i6-maya-layout", "4", target=build_step)
-    assert result.returncode == 2 and not order.exists(), result.stdout
+    assert result.returncode == 2 and "Unknown layout: 4" in result.stdout and not order.exists(), result.stdout
     result = run("i6-maya-layout", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
     with_tp = lambda tp: f'layout ["--pack","p","--tp","{tp}","--parallel","4"] '
@@ -1144,11 +1155,78 @@ exit "$status"
     (root / "together-fails").touch()
     (root / "layout.log").unlink()
     result = run("i6-maya-layout", target=build_step)
-    assert result.returncode == 2 and "failed with these layouts: together-host. " in result.stdout, result.stdout
+    assert result.returncode == 2 and "failed with these layouts: together. " in result.stdout, result.stdout
     assert (root / "layout.log").read_text().splitlines()[0] == 'layout ["--pack","p","--tp","1"] 00011', (root / "layout.log").read_text()
-    assert "\n| the speed test failed with exit status 3 | together-host\n" in result.stdout, result.stdout
+    assert "\n| the speed test failed with exit status 3 | together\n" in result.stdout, result.stdout
     assert sorted(path.name for path in (maya / "runs").glob("layout-*")) == ["layout-pipeline.log"]
     (root / "together-fails").unlink()
+    # Named layouts and their settings. The mesh ones need the patch in Maya, and count only when the engine says that
+    # it took the mesh: without it the engine keeps its own transport and the numbers would be another layout's.
+    config.write_text(original)
+    (root / "layout.log").unlink()
+    result = run("i6-maya-layout", "pipeline-direct", "together-direct", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "+ timeout 1500 env MAYA_UPDATE_CHECK=0 DS4_PROF=1 DS4_FLOW_STATS=1 DS4_FLOW=0 ./maya.sh --bench " in result.stdout, result.stdout
+    assert (root / "layout.log").read_text().splitlines() == [with_tp(1) + "00011", with_tp(4) + "00111"], (root / "layout.log").read_text()
+    order.unlink()
+    result = run("i6-maya-layout", "pipeline", "mesh-push", target=build_step)
+    assert result.returncode == 2 and "need the patch in Maya first" in result.stdout, result.stdout
+    assert not [line for line in order.read_text().splitlines() if line.startswith("maya.sh ")], order.read_text()
+    (root / "patch-in").touch()
+    result = run("i6-maya-layout", "mesh-push", target=build_step)
+    assert result.returncode == 2 and "The engine did not take the mesh for mesh-push" in result.stdout, result.stdout
+    plain = (root / "engine.log").read_text()
+    (root / "engine.log").write_text(plain + "ds4: mesh all-reduce (pull) on the group of 4 from GPU1: every pair\n")
+    result = run("i6-maya-layout", "mesh-pull", "mesh-push-flow", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "MAYA_DS4_TP_GGUF_UNEVEN=1 MAYA_DS4_AR_MESH=pull ./maya.sh --bench " in result.stdout, result.stdout
+    assert "MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=push ./maya.sh --bench " in result.stdout, result.stdout
+    assert "+ sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30\n" in result.stdout, result.stdout
+    assert "\n| decode 54.2 (37.8-59.3) | prompt 2K 129 / 8K 334.5 | mesh-pull\n" in result.stdout, result.stdout
+    (root / "engine.log").write_text(plain)
+
+    # The patch goes into Maya at the pinned commit only, the engine is compiled, and the hash that Maya keeps of its
+    # sources is brought up to date. Asked twice, it is left in; "off" takes it out again.
+    (maya / "build").mkdir()
+    (maya / "build" / "maya-ds4").touch()
+    stamp = maya / "build" / "MAYA-BUILD.json"
+    stamp.write_text('{"src": "3425526af7e76ada", "archs": [70]}\n')
+    (root / "source-hash").write_text("8f8733db402600a8\n")
+    stub(maya / ".venv/bin/ninja", record)
+    patch = build_step.parent.parent / "inference" / "maya-mesh-allreduce.patch"   # (beside this test's copy of the kit)
+    (root / "patch-in").unlink()
+    for wrong in (("sideways",), ("on", "off")):
+        result = run("i6-maya-mesh", *wrong, target=build_step)
+        assert result.returncode == 2 and "Supply on or off" in result.stdout, result.stdout
+    (root / "maya-head").write_text("0" * 40 + "\n")
+    order.unlink()
+    result = run("i6-maya-mesh", target=build_step)
+    assert result.returncode == 2 and "not at the commit" in result.stdout and "apply" not in order.read_text(), result.stdout
+    (root / "maya-head").write_text(commit + "\n")
+    order.unlink()
+    result = run("i6-maya-mesh", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = order.read_text().splitlines()
+    assert lines[1:] == [f"git apply --check {patch}", f"git apply {patch}", "git --no-pager diff --stat",
+                         "ninja -C build maya-ds4", "python -c import setup as S; print(S.source_hash(S.ENGINE_SOURCES))"], lines
+    assert json.loads(stamp.read_text()) == {"src": "8f8733db402600a8", "archs": [70]} and (root / "patch-in").exists()
+    result = run("i6-maya-mesh", "on", target=build_step)
+    assert result.returncode == 0 and "The patch is in already." in result.stdout and (root / "patch-in").exists(), result.stdout
+    result = run("i6-maya-mesh", "off", target=build_step)
+    assert result.returncode == 0 and not (root / "patch-in").exists(), result.stdout + result.stderr
+    result = run("i6-maya-mesh", "off", target=build_step)
+    assert result.returncode == 0 and "The patch is not in." in result.stdout, result.stdout
+    (root / "patch-broken").touch()
+    order.unlink()
+    result = run("i6-maya-mesh", target=build_step)
+    assert result.returncode == 2 and "does not fit" in result.stdout and "ninja" not in order.read_text(), result.stdout
+    (root / "patch-broken").unlink()
+    # A hash that is none stops the step before it writes Maya's record.
+    (root / "source-hash").write_text("Traceback\n")
+    result = run("i6-maya-mesh", target=build_step)
+    assert result.returncode == 2 and "gave no hash" in result.stdout, result.stdout
+    assert json.loads(stamp.read_text())["src"] == "8f8733db402600a8"
+    (root / "patch-in").unlink()
     (root / "quick").unlink()
 
     # After a freeze: the report reads the kernel's log of the start before this one, shows the layout run that was
@@ -1165,8 +1243,8 @@ exit "$status"
     assert "\njournal -k -f -1 --no-pager\n" in result.stdout and "\njournal -f -1 --no-pager\n" in result.stdout, result.stdout
     assert re.search(r"\njournal -k -f -1 --no-pager -g Xid\|NVRM\|.*lockup.*\n", result.stdout), result.stdout
     assert "\nGPU 1: Tesla V100-SXM2-16GB\n" in result.stdout and "\nGPU1 X NV2 NV2 NV2\n" in result.stdout, result.stdout
-    # The newest layout run is the one above whose second layout failed.
-    assert result.stdout.count("The speed test failed with these layouts: together-host. ") >= 1, result.stdout
+    # The newest layout run is the last one above, with the mesh layouts.
+    assert "\n===== mesh-push-flow: --tp 4 MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=push =====\n" in result.stdout, result.stdout
     assert f"\n{direct}\nds4 prompt stream, CUDA0: 2048 tokens\n" in result.stdout and "\nnoise\n" not in result.stdout, result.stdout
     assert "\nds4: loading 3\n" not in result.stdout and not list((maya / "runs").glob("layout-*.json")), result.stdout
     stub(fake_bin / "journalctl", "echo kernel-capture")

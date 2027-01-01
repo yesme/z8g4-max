@@ -60,7 +60,9 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-calibrate            Let Maya try its card groupings and CPU thread counts and keep the fastest
   i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
   i6-maya-read ['SETTINGS'...] Speed test with each set of Maya's settings for reading prompts on cards in relay, then the load test with the fastest
-  i6-maya-layout               Speed test of the cards as a pipeline and of all four on every layer, with the engine's account of a prompt's time
+  i6-maya-layout [LAYOUT...]   Speed test of ways to share the work between the cards, with the engine's account of a prompt's time
+                               pipeline pipeline-direct together together-direct mesh-push mesh-pull mesh-push-flow mesh-pull-flow
+  i6-maya-mesh [on|off]        Put the patch for an all-reduce between every pair of cards into Maya, or take it out, and compile
   i6-crash-report              After a freeze: the kernel's last lines before it, the cards now, and the layout run that was cut short
   i6-nvlink                    Every V100 reads rows straight from the other cards' memory, then stores rows into it, all at once, each sum checked
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
@@ -233,6 +235,23 @@ hold_cpu_power() {
 keep_sudo() {
     set +x
     while sleep 60; do sudo -n -v 2>/dev/null || true; done
+}
+
+# Should the machine lock up as it did on 2027-01-01, the kernel restarts it after half a minute in place of staying
+# dead. A freeze that the kernel does not notice still needs the power button. lockup_restart_off puts the settings
+# back, and so does a restart.
+lockup_settings=
+lockup_restart_on() {
+    lockup_settings=$(sysctl -n kernel.hardlockup_panic kernel.softlockup_panic kernel.panic | paste -sd' ' || true)
+    sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30 ||
+        echo 'The kernel did not take the lockup settings: after a freeze the machine needs the power button.'
+}
+lockup_restart_off() {
+    local -a old
+    read -r -a old <<< "$lockup_settings"
+    if (( ${#old[@]} == 3 )); then
+        sudo sysctl -w "kernel.hardlockup_panic=${old[0]}" "kernel.softlockup_panic=${old[1]}" "kernel.panic=${old[2]}" || true
+    fi
 }
 
 # Waits until the Maya server started as process $1 answers a short request at $2, for half an hour at most.
@@ -545,6 +564,7 @@ run_step() {
     local maya="$HOME/project-maya" maya_commit=db0d0a23bd89298e04249e95fef00c9a44aa09bc gpus plan other
     local maya_url=http://127.0.0.1:18000 tries keep most
     local maya_config="$maya/maya-deepseek-1214-maya-m.json"
+    local mesh_patch="$PWD/inference/maya-mesh-allreduce.patch"
     local pmem_image=fw_ekvb0_1.2.0.5446_rel.bin
     local pmem_image_sum=bdf8a5c09d00202667873e6a6e7da8463f9b014348ba54ef330c5b9a8a0fcbbd
     case "$step" in
@@ -1522,24 +1542,50 @@ EOF
             ( run_step 4k )
             ;;
         i6-maya-layout)
-            (( $# == 0 )) || fail 'This step takes no arguments.'
+            (( $# )) || set -- pipeline together
+            keep=0
+            for name in "$@"; do
+                case "$name" in
+                    pipeline|pipeline-direct|together|together-direct) ;;
+                    mesh-push|mesh-pull|mesh-push-flow|mesh-pull-flow) keep=1 ;;
+                    *) fail "Unknown layout: $name. See the list: bash host/run-step.sh" ;;
+                esac
+            done
             cd "$maya"
             [[ -f "$maya_config" ]] || fail "Maya's config is missing: $maya_config"
+            if (( keep )); then
+                git apply --reverse --check "$mesh_patch" 2> /dev/null ||
+                    fail 'The mesh layouts need the patch in Maya first: bash host/run-step.sh i6-maya-mesh'
+                # Cards that use one another's memory froze the machine once.
+                lockup_restart_on
+            fi
             mkdir -p runs
-            # Two ways to share the work between the four cards. As set up, each card holds a stretch of the layers and
-            # they work one after another: a pipeline (--tp 1). With --tp 4 every card holds a part of every layer, all
-            # four work on a layer together and sum their parts after it, through the host's memory.
-            # A speed test of each, with the engine's own account of where a prompt's time goes (DS4_PROF) and of what
-            # each card was sent (DS4_FLOW_STATS).
-            # Not tried here: DS4_AR_P2P=1, which keeps those sums in the first card's memory for the others to reach
+            # Ways to share the work between the four cards, a speed test of each with the engine's own account of where
+            # a prompt's time goes (DS4_PROF) and of what each card was sent (DS4_FLOW_STATS).
+            #   pipeline: each card holds a stretch of the layers and they work one after another (--tp 1), as set up.
+            #   together: every card holds a part of every layer (--tp 4), all four work on a layer together and sum
+            #     their parts after it through the host's memory.
+            #   -direct: the prompt's experts go to the cards off Maya's flow. For the pipeline that brings back the skip
+            #     of layers 20 to 39 on a long prompt's early tokens; for cards together it is Maya's default.
+            #   mesh-push, mesh-pull: cards together, their sums straight between every pair of cards (the patch of
+            #     i6-maya-mesh): each stores its part into the others, or each reads the others' parts. -flow: on the flow.
+            # Not tried here: DS4_AR_P2P=1, which keeps the sums in the first card's memory for the others to reach
             # over NVLink. On 2027-01-01 the machine stopped answering during that run's first 8K prompt and had to be
             # switched off.
             names=
             speeds=
-            for name in pipeline together-host; do
+            for name in "$@"; do
+                count=4
+                text=MAYA_DS4_TP_GGUF_UNEVEN=1
                 case "$name" in
                     pipeline) count=1; text= ;;
-                    together-host) count=4; text='MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1' ;;
+                    pipeline-direct) count=1; text=DS4_FLOW=0 ;;
+                    together) text+=' DS4_FLOW_TP=1' ;;
+                    together-direct) ;;
+                    mesh-push) text+=' MAYA_DS4_AR_MESH=push' ;;
+                    mesh-pull) text+=' MAYA_DS4_AR_MESH=pull' ;;
+                    mesh-push-flow) text+=' DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=push' ;;
+                    mesh-pull-flow) text+=' DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=pull' ;;
                 esac
                 printf '\n===== %s: --tp %s %s =====\n' "$name" "$count" "$text"
                 # A copy of the config with this grouping, outside the folder where Maya looks for its configs.
@@ -1558,7 +1604,12 @@ EOF
                     # How the engine placed the model and joined the cards, without its progress lines.
                     grep -E '^ds4: ' maya-bench.log | grep -vE '^ds4: (copying experts |experts [0-9]+ / |loading [0-9])' | head -n 150 || true
                     # Where each prompt's time went, and what each card was sent.
-                    grep -E '^(ds4 prompt |prompt: |decode per token)' maya-bench.log || true
+                    grep -E '^(ds4 prompt |prompt: |decode per token|MESH_AR_)' maya-bench.log || true
+                    # A mesh layout counts only if the engine took the mesh: it keeps its own transport where it cannot.
+                    if [[ "$name" == mesh-* ]] && (( result == 0 )) && ! grep -q '^ds4: mesh all-reduce (' maya-bench.log; then
+                        echo "The engine did not take the mesh for $name: see its line above."
+                        result=1
+                    fi
                 fi
                 if (( result == 0 )); then
                     speeds+="$(tail -n 1 maya-bench-results.txt | sed -E 's/.*(\| decode [^|]*\| prompt [^|]*)\|.*/\1/')| $name"$'\n'
@@ -1567,8 +1618,41 @@ EOF
                     names+=" $name"
                 fi
             done
+            (( keep == 0 )) || lockup_restart_off
             printf '\n%s' "$speeds"
             [[ -z "$names" ]] || fail "The speed test failed with these layouts:$names. The engine's logs are in runs/."
+            ;;
+        i6-maya-mesh)
+            [[ $# -le 1 && "${1:-on}" =~ ^(on|off)$ ]] || fail 'Supply on or off.'
+            ! pgrep -x maya-ds4 > /dev/null || fail 'Stop Maya first: its engine is about to be compiled again.'
+            [[ $(git -C "$maya" rev-parse HEAD) == "$maya_commit" ]] || fail "Maya is not at the commit this patch is for: $maya_commit"
+            cd "$maya"
+            # The patch adds an all-reduce between every pair of a group's cards (MAYA_DS4_AR_MESH=push or pull). It
+            # changes nothing for an engine that is started without that setting.
+            if [[ "${1:-on}" == on ]]; then
+                if git apply --check "$mesh_patch" 2> /dev/null; then
+                    git apply "$mesh_patch"
+                elif git apply --reverse --check "$mesh_patch" 2> /dev/null; then
+                    echo 'The patch is in already.'
+                else
+                    fail "The patch does not fit Maya's sources as they are: git -C $maya status"
+                fi
+            elif git apply --reverse --check "$mesh_patch" 2> /dev/null; then
+                git apply --reverse "$mesh_patch"
+            elif git apply --check "$mesh_patch" 2> /dev/null; then
+                echo 'The patch is not in.'
+            else
+                fail "Maya's sources hold neither the patch nor their original: git -C $maya status"
+            fi
+            git --no-pager diff --stat
+            # The two large files take several minutes each.
+            .venv/bin/ninja -C build maya-ds4
+            # Maya keeps a hash of its sources beside the engine and compiles everything again where it differs.
+            text=$(.venv/bin/python -c 'import setup as S; print(S.source_hash(S.ENGINE_SOURCES))')
+            [[ "$text" =~ ^[0-9a-f]{16,}$ ]] || fail "Maya gave no hash of its sources: $text"
+            jq --arg src "$text" '.src = $src' build/MAYA-BUILD.json > build/MAYA-BUILD.json.new
+            mv build/MAYA-BUILD.json.new build/MAYA-BUILD.json
+            ls -l build/maya-ds4
             ;;
         i6-crash-report)
             (( $# == 0 )) || fail 'This step takes no arguments.'
@@ -1615,13 +1699,7 @@ EOF
             mkdir -p "$data"
             nvcc -O3 -std=c++17 -arch=sm_70 -Xcompiler=-pthread host/peer-sum.cu -o "$data/peer-sum"
             nvidia-smi topo -m
-            # Should the machine lock up as it did on 2027-01-01, the kernel restarts it after half a minute in place of
-            # staying dead. A freeze that the kernel does not notice still needs the power button. The settings go back
-            # afterwards, and a restart resets them too.
-            text=$(sysctl -n kernel.hardlockup_panic kernel.softlockup_panic kernel.panic | paste -sd' ' || true)
-            read -r -a found <<< "$text"
-            sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30 ||
-                echo 'The kernel did not take the lockup settings: after a freeze the machine needs the power button.'
+            lockup_restart_on
             printf 'run of %s on cards %s\n' "$(date -Is)" "$gpus" >> "$data/progress.txt"
             # Repetitions, GiB occupied a card, host copies alongside, the way, then the sizes in MiB. First the cards
             # alone, then with copies from the host's pinned memory over PCIe at the same time, then also with most of
@@ -1634,9 +1712,7 @@ EOF
                 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpus" "$data/peer-sum" "$data/progress.txt" "${words[@]}" || result=$?
                 (( result == 0 )) || break
             done
-            if (( ${#found[@]} == 3 )); then
-                sudo sysctl -w "kernel.hardlockup_panic=${found[0]}" "kernel.softlockup_panic=${found[1]}" "kernel.panic=${found[2]}" || true
-            fi
+            lockup_restart_off
             kernel_events
             return "$result"
             ;;
@@ -1680,7 +1756,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-read|i6-maya-layout|i6-crash-report|i6-nvlink|i6-maya-all|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-read|i6-maya-layout|i6-maya-mesh|i6-crash-report|i6-nvlink|i6-maya-all|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
