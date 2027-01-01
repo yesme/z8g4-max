@@ -61,7 +61,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
   i6-maya-read ['SETTINGS'...] Speed test with each set of Maya's settings for reading prompts on cards in relay, then the load test with the fastest
   i6-maya-layout [LAYOUT...]   Speed test of ways to share the work between the cards, with the engine's account of a prompt's time
-                               pipeline pipeline-direct together together-direct mesh-push mesh-pull mesh-push-flow mesh-pull-flow
+                               pipeline pipeline-direct together together-direct mesh-push mesh-pull; a mesh layout also with -flow, -one
   i6-maya-mesh [on|off]        Put the patch for an all-reduce between every pair of cards into Maya, or take it out, and compile
   i6-crash-report              After a freeze: the kernel's last lines before it, the cards now, and the layout run that was cut short
   i6-nvlink                    Every V100 reads rows straight from the other cards' memory, then stores rows into it, all at once, each sum checked
@@ -1547,7 +1547,11 @@ EOF
             for name in "$@"; do
                 case "$name" in
                     pipeline|pipeline-direct|together|together-direct) ;;
-                    mesh-push|mesh-pull|mesh-push-flow|mesh-pull-flow) keep=1 ;;
+                    mesh-*)
+                        [[ "$name" =~ ^mesh-(push|pull)(-flow)?(-one)?$ ]] ||
+                            fail "Unknown layout: $name. A mesh layout is mesh-push or mesh-pull, then -flow, then -one."
+                        keep=1
+                        ;;
                     *) fail "Unknown layout: $name. See the list: bash host/run-step.sh" ;;
                 esac
             done
@@ -1569,6 +1573,8 @@ EOF
             #     of layers 20 to 39 on a long prompt's early tokens; for cards together it is Maya's default.
             #   mesh-push, mesh-pull: cards together, their sums straight between every pair of cards (the patch of
             #     i6-maya-mesh): each stores its part into the others, or each reads the others' parts. -flow: on the flow.
+            #     A prompt's large sums go in two stages: each card sums a quarter of the row and hands it to the others.
+            #     -one: in one stage like a decode's small sums, each card taking the others' whole rows.
             # Not tried here: DS4_AR_P2P=1, which keeps the sums in the first card's memory for the others to reach
             # over NVLink. On 2027-01-01 the machine stopped answering during that run's first 8K prompt and had to be
             # switched off.
@@ -1582,10 +1588,12 @@ EOF
                     pipeline-direct) count=1; text=DS4_FLOW=0 ;;
                     together) text+=' DS4_FLOW_TP=1' ;;
                     together-direct) ;;
-                    mesh-push) text+=' MAYA_DS4_AR_MESH=push' ;;
-                    mesh-pull) text+=' MAYA_DS4_AR_MESH=pull' ;;
-                    mesh-push-flow) text+=' DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=push' ;;
-                    mesh-pull-flow) text+=' DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=pull' ;;
+                    mesh-*)
+                        [[ "$name" =~ ^mesh-(push|pull)(-flow)?(-one)?$ ]]
+                        [[ -z "${BASH_REMATCH[2]}" ]] || text+=' DS4_FLOW_TP=1'
+                        text+=" MAYA_DS4_AR_MESH=${BASH_REMATCH[1]}"
+                        [[ -z "${BASH_REMATCH[3]}" ]] || text+=' MAYA_DS4_AR_MESH_TWO_FROM=0'
+                        ;;
                 esac
                 printf '\n===== %s: --tp %s %s =====\n' "$name" "$count" "$text"
                 # A copy of the config with this grouping, outside the folder where Maya looks for its configs.
@@ -1619,6 +1627,9 @@ EOF
                 fi
             done
             (( keep == 0 )) || lockup_restart_off
+            # What the engine has measured here for an expert computed on the CPU and for one sent to a card.
+            printf '\n===== lane-times.txt =====\n'
+            find "$volume/maya" -name lane-times.txt -exec tail -n 40 {} + 2> /dev/null || true
             printf '\n%s' "$speeds"
             [[ -z "$names" ]] || fail "The speed test failed with these layouts:$names. The engine's logs are in runs/."
             ;;
@@ -1629,20 +1640,19 @@ EOF
             cd "$maya"
             # The patch adds an all-reduce between every pair of a group's cards (MAYA_DS4_AR_MESH=push or pull). It
             # changes nothing for an engine that is started without that setting.
-            if [[ "${1:-on}" == on ]]; then
-                if git apply --check "$mesh_patch" 2> /dev/null; then
-                    git apply "$mesh_patch"
-                elif git apply --reverse --check "$mesh_patch" 2> /dev/null; then
-                    echo 'The patch is in already.'
-                else
-                    fail "The patch does not fit Maya's sources as they are: git -C $maya status"
-                fi
-            elif git apply --reverse --check "$mesh_patch" 2> /dev/null; then
-                git apply --reverse "$mesh_patch"
-            elif git apply --check "$mesh_patch" 2> /dev/null; then
-                echo 'The patch is not in.'
+            if git apply --reverse --check "$mesh_patch" 2> /dev/null; then
+                if [[ "${1:-on}" == on ]]; then echo 'The patch is in already.'; else git apply --reverse "$mesh_patch"; fi
             else
-                fail "Maya's sources hold neither the patch nor their original: git -C $maya status"
+                if ! git apply --check "$mesh_patch" 2> /dev/null; then
+                    # An earlier version of the patch is in: the files it touches go back to the commit's.
+                    mapfile -t found < <(git apply --numstat "$mesh_patch" 2> /dev/null | cut -f 3)
+                    for name in "${found[@]}"; do
+                        if git cat-file -e "HEAD:$name" 2> /dev/null; then git checkout -q HEAD -- "$name"; else rm -f -- "$name"; fi
+                    done
+                    git apply --check "$mesh_patch" 2> /dev/null ||
+                        fail "The patch does not fit Maya's sources at this commit: git -C $maya status"
+                fi
+                if [[ "${1:-on}" == on ]]; then git apply "$mesh_patch"; else echo 'The patch is not in.'; fi
             fi
             git --no-pager diff --stat
             # The two large files take several minutes each.

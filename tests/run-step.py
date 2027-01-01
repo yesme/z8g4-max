@@ -933,13 +933,17 @@ esac
 if [[ "$1" == apply ]]; then
     [[ ! -e "$Z8_FIXTURE/patch-broken" ]] || exit 1
     case "$*" in
+        *--numstat*) printf '3\t1\tsrc/ds4/ds4_model.cu\n9\t0\tsrc/ds4/ds4_mesh_ar.cuh\n' ;;
         *--reverse*--check*) [[ -e "$Z8_FIXTURE/patch-in" ]] ;;
-        *--check*) [[ ! -e "$Z8_FIXTURE/patch-in" ]] ;;
+        *--check*) [[ ! -e "$Z8_FIXTURE/patch-in" && ! -e "$Z8_FIXTURE/patch-old" ]] ;;
         *--reverse*) rm "$Z8_FIXTURE/patch-in" ;;
         *) touch "$Z8_FIXTURE/patch-in" ;;
     esac
     exit
 fi
+# (An earlier version of the patch is gone once the file it changed is the commit's again.)
+if [[ "$1" == cat-file ]]; then [[ "$3" == HEAD:src/ds4/ds4_model.cu ]]; exit; fi
+if [[ "$1" == checkout ]]; then rm -f "$Z8_FIXTURE/patch-old"; exit; fi
 case "${3:-}" in
     rev-parse) cat "$Z8_FIXTURE/maya-head" 2>/dev/null || true ;;
     checkout) cp "$Z8_FIXTURE/maya.sh" "$2/maya.sh" ;;
@@ -1177,8 +1181,19 @@ exit "$status"
     assert result.returncode == 2 and "The engine did not take the mesh for mesh-push" in result.stdout, result.stdout
     plain = (root / "engine.log").read_text()
     (root / "engine.log").write_text(plain + "ds4: mesh all-reduce (pull) on the group of 4 from GPU1: every pair\n")
+    (volume / "maya" / "pack").mkdir(exist_ok=True)
+    (volume / "maya" / "pack" / "lane-times.txt").write_text("cpu 0.41 ms, pcie 9.8 ms\n")
+    for wrong in ("mesh-both", "mesh-push-one-flow", "mesh-pull-flowing"):
+        result = run("i6-maya-layout", wrong, target=build_step)
+        assert result.returncode == 2 and f"Unknown layout: {wrong}" in result.stdout, result.stdout
+    result = run("i6-maya-layout", "mesh-pull-one", "mesh-pull-flow-one", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "MAYA_DS4_TP_GGUF_UNEVEN=1 MAYA_DS4_AR_MESH=pull MAYA_DS4_AR_MESH_TWO_FROM=0 ./maya.sh --bench " in result.stdout, result.stdout
+    assert ("MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=pull MAYA_DS4_AR_MESH_TWO_FROM=0 ./maya.sh --bench "
+            in result.stdout), result.stdout
     result = run("i6-maya-layout", "mesh-pull", "mesh-push-flow", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\n===== lane-times.txt =====\n\+ find .*\ncpu 0.41 ms, pcie 9.8 ms\n", result.stdout), result.stdout
     assert "MAYA_DS4_TP_GGUF_UNEVEN=1 MAYA_DS4_AR_MESH=pull ./maya.sh --bench " in result.stdout, result.stdout
     assert "MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1 MAYA_DS4_AR_MESH=push ./maya.sh --bench " in result.stdout, result.stdout
     assert "+ sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30\n" in result.stdout, result.stdout
@@ -1207,8 +1222,9 @@ exit "$status"
     result = run("i6-maya-mesh", target=build_step)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = order.read_text().splitlines()
-    assert lines[1:] == [f"git apply --check {patch}", f"git apply {patch}", "git --no-pager diff --stat",
-                         "ninja -C build maya-ds4", "python -c import setup as S; print(S.source_hash(S.ENGINE_SOURCES))"], lines
+    assert lines[1:] == [f"git apply --reverse --check {patch}", f"git apply --check {patch}", f"git apply {patch}",
+                         "git --no-pager diff --stat", "ninja -C build maya-ds4",
+                         "python -c import setup as S; print(S.source_hash(S.ENGINE_SOURCES))"], lines
     assert json.loads(stamp.read_text()) == {"src": "8f8733db402600a8", "archs": [70]} and (root / "patch-in").exists()
     result = run("i6-maya-mesh", "on", target=build_step)
     assert result.returncode == 0 and "The patch is in already." in result.stdout and (root / "patch-in").exists(), result.stdout
@@ -1221,6 +1237,23 @@ exit "$status"
     result = run("i6-maya-mesh", target=build_step)
     assert result.returncode == 2 and "does not fit" in result.stdout and "ninja" not in order.read_text(), result.stdout
     (root / "patch-broken").unlink()
+    # An earlier version of the patch is in: the file it changed goes back to the commit's and the file it added goes,
+    # then the patch goes in. "off" leaves the commit's files.
+    for mode in ("on", "off"):
+        (root / "patch-in").unlink(missing_ok=True)
+        (root / "patch-old").touch()
+        (maya / "src" / "ds4").mkdir(parents=True, exist_ok=True)
+        (maya / "src" / "ds4" / "ds4_mesh_ar.cuh").write_text("an earlier version\n")
+        order.unlink()
+        result = run("i6-maya-mesh", mode, target=build_step)
+        assert result.returncode == 0, result.stdout + result.stderr
+        lines = order.read_text().splitlines()
+        assert lines[1:8] == [f"git apply --reverse --check {patch}", f"git apply --check {patch}", f"git apply --numstat {patch}",
+                              "git cat-file -e HEAD:src/ds4/ds4_model.cu", "git checkout -q HEAD -- src/ds4/ds4_model.cu",
+                              "git cat-file -e HEAD:src/ds4/ds4_mesh_ar.cuh", f"git apply --check {patch}"], lines
+        assert (lines[8] == f"git apply {patch}") == (mode == "on") and "ninja -C build maya-ds4" in lines, lines
+        assert not (maya / "src" / "ds4" / "ds4_mesh_ar.cuh").exists() and (root / "patch-in").exists() == (mode == "on")
+        assert ("The patch is not in." in result.stdout) == (mode == "off"), result.stdout
     # A hash that is none stops the step before it writes Maya's record.
     (root / "source-hash").write_text("Traceback\n")
     result = run("i6-maya-mesh", target=build_step)
