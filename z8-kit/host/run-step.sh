@@ -1526,17 +1526,18 @@ EOF
             mkdir -p runs
             # Two ways to share the work between the four cards. As set up, each card holds a stretch of the layers and
             # they work one after another: a pipeline (--tp 1). With --tp 4 every card holds a part of every layer, all
-            # four work on a layer together and sum their parts after it. As shipped those sums go through the host's
-            # memory; DS4_AR_P2P keeps them in the first card's memory, which the others reach directly over NVLink.
+            # four work on a layer together and sum their parts after it, through the host's memory.
             # A speed test of each, with the engine's own account of where a prompt's time goes (DS4_PROF) and of what
             # each card was sent (DS4_FLOW_STATS).
+            # Not tried here: DS4_AR_P2P=1, which keeps those sums in the first card's memory for the others to reach
+            # over NVLink. On 2027-01-01 the machine stopped answering during that run's first 8K prompt and had to be
+            # switched off.
             names=
             speeds=
-            for name in pipeline together-host together-nvlink; do
+            for name in pipeline together-host; do
                 case "$name" in
                     pipeline) count=1; text= ;;
                     together-host) count=4; text='MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1' ;;
-                    together-nvlink) count=4; text='MAYA_DS4_TP_GGUF_UNEVEN=1 DS4_FLOW_TP=1 DS4_AR_P2P=1 DS4_AR_P2P_LOG=1' ;;
                 esac
                 printf '\n===== %s: --tp %s %s =====\n' "$name" "$count" "$text"
                 # A copy of the config with this grouping, outside the folder where Maya looks for its configs.
