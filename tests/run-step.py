@@ -1171,8 +1171,8 @@ exit "$status"
     assert "\nds4: loading 3\n" not in result.stdout and not list((maya / "runs").glob("layout-*.json")), result.stdout
     stub(fake_bin / "journalctl", "echo kernel-capture")
 
-    # The NVLink test: compiled for the V100s and run three times on them, the P1000 left out, with the kernel told to
-    # restart after a lockup and its settings put back afterwards.
+    # The NVLink test: compiled for the V100s and run on them, the P1000 left out, first reading the other cards' rows
+    # and then storing rows into them, with the kernel told to restart after a lockup and its settings put back.
     kept_sysctl = (fake_bin / "sysctl").read_text()
     stub(fake_bin / "sysctl", record + '[[ "$1" != -n ]] || printf "0\\n1\\n5\\n"')
     stub(fake_bin / "nvcc", record + """while (( $# > 1 )); do [[ "$1" != -o ]] || out=$2; shift; done
@@ -1194,7 +1194,8 @@ chmod +x "$out"
         f"nvcc -O3 -std=c++17 -arch=sm_70 -Xcompiler=-pthread host/peer-sum.cu -o {nvlink}/peer-sum",
         "sysctl -n kernel.hardlockup_panic kernel.softlockup_panic kernel.panic",
         "sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30",
-        peer + "20 0 0 1 16 64 256", peer + "20 0 1 64 256 512", peer + "50 12 1 64 256 512",
+        peer + "20 0 0 pull 1 16 64 256", peer + "20 0 1 pull 64 256 512", peer + "50 11 1 pull 64 256 512",
+        peer + "20 0 0 push 1 16 64 256", peer + "20 0 1 push 64 256 512", peer + "50 11 1 push 64 256 512",
         "sysctl -w kernel.hardlockup_panic=0 kernel.softlockup_panic=1 kernel.panic=5"], lines
     assert re.fullmatch(r"run of \S+ on cards 1,2,3,4\n", (nvlink / "progress.txt").read_text()), (nvlink / "progress.txt").read_text()
     # A test that fails ends the step with its status, after the first run, and the kernel's settings still go back.

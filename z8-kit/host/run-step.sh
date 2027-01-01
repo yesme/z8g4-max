@@ -62,7 +62,7 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-read ['SETTINGS'...] Speed test with each set of Maya's settings for reading prompts on cards in relay, then the load test with the fastest
   i6-maya-layout               Speed test of the cards as a pipeline and of all four on every layer, with the engine's account of a prompt's time
   i6-crash-report              After a freeze: the kernel's last lines before it, the cards now, and the layout run that was cut short
-  i6-nvlink                    Every V100 sums rows it reads straight from the other cards' memory, all at once, checked word for word
+  i6-nvlink                    Every V100 reads rows straight from the other cards' memory, then stores rows into it, all at once, each sum checked
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
@@ -1623,10 +1623,12 @@ EOF
             sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30 ||
                 echo 'The kernel did not take the lockup settings: after a freeze the machine needs the power button.'
             printf 'run of %s on cards %s\n' "$(date -Is)" "$gpus" >> "$data/progress.txt"
-            # Repetitions, GiB occupied a card, host copies alongside, then the sizes in MiB. First the cards alone,
-            # then with copies from the host's pinned memory over PCIe at the same time, then also with most of each
-            # card's memory taken, as an engine that holds a model has it.
-            for mode in '20 0 0 1 16 64 256' '20 0 1 64 256 512' '50 12 1 64 256 512'; do
+            # Repetitions, GiB occupied a card, host copies alongside, the way, then the sizes in MiB. First the cards
+            # alone, then with copies from the host's pinned memory over PCIe at the same time, then also with most of
+            # each card's memory taken, as an engine that holds a model has it. Reading the other cards' rows comes
+            # first, storing rows into the other cards after it: that is what the cards did when the machine froze.
+            for mode in '20 0 0 pull 1 16 64 256' '20 0 1 pull 64 256 512' '50 11 1 pull 64 256 512' \
+                '20 0 0 push 1 16 64 256' '20 0 1 push 64 256 512' '50 11 1 push 64 256 512'; do
                 read -r -a words <<< "$mode"
                 printf '\n===== peer-sum %s =====\n' "$mode"
                 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpus" "$data/peer-sum" "$data/progress.txt" "${words[@]}" || result=$?
