@@ -146,19 +146,31 @@ vLLM、SGLang 和 TensorRT-LLM 都有这种汇总：每张卡直接读其他卡�
 
 - **任意张卡。** 2 到 16 张走同一个内核，没有哪张卡是特殊的。每张卡有一块自己的缓冲区，只授权给同组的其他卡，不开放整张卡的显存。
 - **两种走法。** `push`：每张卡把自己的部分结果写进其他各卡的缓冲区，各卡把收到的相加；`pull`：每张卡写进自己的缓冲区，其他卡来读。标志位一律写到等待方的显存里，所以等待只读本地。
-- **每张卡结果逐位相同。** 各卡按成员顺序相加，自己那份取自本地。
-- **不会无限等。** 每次等待有上限（`DS4_PEER_AR_TIMEOUT_S`，60 秒），超时置错，引擎在每轮结束时检查，和两卡直连的约定一样。内核在任何一张卡开始等待之前就在每张卡上加载好；Maya 只给两卡的内核做了这一步。 [加载时死等的说明](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_kernels.cu#L9144-L9147)
-- **启用前自检。** 引擎启动时让每张卡对一行小整数做四次汇总，每张卡的结果都要和主机算的一致，否则这一组保持原来的走法，日志写明原因。
-- **一行数据分段汇总。** 每段 8 MiB 的浮点数（`DS4_AR_MESH_PIECE_MIB`），4 张卡 `push` 时每张卡约占 68 MiB 显存。
+- **两种形态，按数据大小选。** 解码时一个窗口的数据小，走一段：每张卡拿到其他卡的整行，自己相加。读提示词时一块数据大（512 KB 以上，三张卡起），走两段：一行切成每卡一份，每张卡只收别人在自己那一份上的部分结果，求和后把和发给其他卡。四张卡时每张卡要搬的数据从 3 行降到 1.5 行。这是照 Maya 2 的做法分的，分界取 vLLM 对四张卡以内用的值；`MAYA_DS4_AR_MESH_TWO_FROM=0` 关掉两段。 [Maya 2 的内核](https://github.com/mw00/MayaEngine/blob/v2.0.3/maya-core/gpu/q4k_tp_allreduce.h#L5-L13)
+- **每张卡结果逐位相同。** 各卡按成员顺序相加，自己那份取自本地。数据按原样传，不像 Maya 2 那样压成 16 位，所以和不经舍入。
+- **不会无限等，出错说得清。** 每次等待有上限（`DS4_PEER_AR_TIMEOUT_S`，60 秒）。失败时记下是哪张卡在等哪张卡的哪一步、是等到超时还是发现对方的步调和自己不一致，引擎在每轮结束时检查并打印 `MESH_AR_FAILURE`。内核在任何一张卡开始等待之前就在每张卡上加载好；Maya 只给两卡的内核做了这一步。 [加载时死等的说明](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_kernels.cu#L9144-L9147)
+- **自己给调用编号。** 每次汇总轮流用两块缓冲区中的一块，靠调用的编号来选。补丁自己计数，标志位读到就清零。
+- **启用前自检。** 引擎启动时让每张卡对一行小整数做四次汇总，两种形态都做，每张卡的结果都要和主机算的一致，否则这一组保持原来的走法，日志写明原因。
+- **一行数据分段汇总。** 每段 8 MiB（`DS4_AR_MESH_PIECE_MIB`）。四张卡时每张卡多占的显存，`push` 约 84 MiB，`pull` 约 34 MiB；显存不够时这一组保持原来的走法，可以把段调小。
 
-打补丁并编译，约十几分钟；`off` 撤掉补丁并编译回原样：
+打补丁并编译，约十几分钟；`off` 撤掉补丁并编译回原样。补丁更新后再跑一次 `i6-maya-mesh`，它会先把旧版本换掉：
 
 ```bash
 bash host/run-step.sh i6-maya-mesh
 bash host/run-step.sh i6-maya-layout together-direct mesh-push mesh-pull
 ```
 
-补丁版引擎在 Ubuntu 26.04 的目录树里用 CUDA 12.4 为 `sm_70` 编译、链接通过，补丁能打上也能撤回。**它没有在显卡上运行过**，第一次运行就是本机。测 mesh 分法时，步骤让内核在检测到死锁时 30 秒后自动重启；引擎日志里没有 `mesh all-reduce` 这一行就判这一项失败，免得把别的走法的数当成它的。
+分法的名字后面加 `-one` 是全部走一段（如 `mesh-push-one`），用来量两段到底省了多少。
+
+补丁验证到哪一步：
+
+- **算法在主机上实际运行过。** 每个显卡线程做的事单独放在一个头文件里，`tests/mesh-allreduce.sh` 用主机线程代替显卡线程运行同一份代码：2、3、4、5、8、16 张卡，`push` 和 `pull`，一段和两段，各卡快慢不一，编号回绕，有一张卡不来，卡之间步调不一致。每张卡每次的结果都要和按成员顺序相加逐位相同，失败的几种都要报错且不改数据。
+- **用 ThreadSanitizer 检查过读写顺序**：没有一个值在被写的同时被读。反过来故意改错四处（固定用一块缓冲区、改相加顺序、标志不清零、不等对方就读），测试或检查工具每次都能发现。
+- **补丁版引擎为 `sm_70` 编译、链接通过**（Ubuntu 26.04 的目录树，CUDA 12.4），补丁能打上也能撤回。
+- **没有在显卡上运行过。** 显存之间的读写、NVLink、内核加载，只有本机能验证。测 mesh 分法时，步骤让内核在检测到死锁时 30 秒后自动重启；引擎日志里没有 `mesh all-reduce` 这一行就判这一项失败，免得把别的走法的数当成它的。
+- **没有验证的情形：** 请求在读提示词中途被取消时，各卡是否都做了同样多次汇总。不一致时引擎会报错停下，不会算错；但这意味着正式服务用它之前要专门测一次取消。和 `MAYA_DS4_GRAPHS=1` 不能同用，补丁会自己让开。
+
+2027-01-01 合进来的第一版补丁有一个错，已在这一版改掉：它用引擎的调用编号来选缓冲区，而引擎在一次读入失败或被取消之后会把这个编号清零，补丁的标志位却留着旧值，之后的汇总可能不等对方写完就读，结果错而不报。第一版没有在显卡上运行过。 [引擎清零的地方](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32778-L32797)
 
 **第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。切块本身要多付固定开销，按上面的算式估计长提示词只能快 5% 到 20%，没有测。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
 
@@ -175,6 +187,19 @@ bash host/run-step.sh i6-maya-layout together-direct mesh-push mesh-pull
 
 Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每路 96 GiB 放得下，实测没有一页落到 PMem。`i6-maya-bench` 结束时会打印三样证据：引擎自己报告的拷贝数量和分卡方式，引擎进程在各 NUMA 节点上的内存（`numastat`，节点 0、1 是 DDR4，其余是 PMem），以及各卡显存占用。节点 2、3 上若有几十 GB，说明专家落到了 PMem，定正式服务时就给 `z8-infer.service` 加 `AllowedMemoryNodes`。
 
+### CPU 现在做什么，还能做什么
+
+两路共 52 个核，在 v1.2.45 里的分工（读源码和文档得到，本机各项占多少时间还没有量）：
+
+- **生成时，CPU 算显存放不下的那些专家。** 每个 token 每层选 6 个专家，在显存里的由显卡算，在内存里的由 CPU 算，每个物理核一个线程，内存里的专家拷贝分成两份各放一路 CPU，各有一组线程。本机 116 GB 专家在内存里，所以生成速度有一部分是 CPU 决定的。引擎还会按本机测到的时间，把其中一些改成经 PCIe 送到显卡上算，两边同时完成。 [CPU 线程](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-the-cpu-lanes-threads) · [PCIe 分流](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-the-pcie-lane)
+- **读提示词时，CPU 不算专家，只负责搬。** 内存里的专家每一块都要经 PCIe 送到显卡上算。让 CPU 分担一部分专家的开关（`DS4_PREFILL_CPU_EXPERTS`）只对 EXL3 格式有效，Maya-M 是 GGUF，用不上。 [开关的条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L8674-L8684)
+- **指令集。** 这颗 CPU 有 AVX-512 但没有 VBMI，Maya 把它报成 AVX2，Maya-M 的低位专家走 AVX2 的内核。
+
+还能做的，按代价排：
+
+1. **不改代码，试两个生成侧的开关。** `MAYA_DS4_LANE_PAR_QUANT=1` 把低位专家的输入量化摊到各线程上，`MAYA_DS4_LANE_JOBS` 把小任务切细让更多线程分到活。两个默认都关，作者标注“未测前不开”，结果逐位不变。用 `bash host/run-step.sh i6-maya-read '' MAYA_DS4_LANE_PAR_QUANT=1` 对比，约 10 分钟。 [任务切分](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-cpu-lane-jobs)
+2. **要改代码：读提示词时让 CPU 算那些很少被选中的专家。** 一个专家几十 MB，哪怕一块里只有两三个 token 选中它，也要整个送上显卡；CPU 算这两三行不需要送。Maya 对 GLM 默认就这么做，对 DeepSeek 只做了 EXL3。这可能是本机读提示词最大的余量，因为 NVLink 帮不上送专家这件事。做之前要先看两组数：`i6-maya-layout` 打印的每张卡收了多少 GB 专家、计算等了读取多少毫秒，以及它最后打印的 `lane-times.txt`（本机 CPU 算一个专家和经 PCIe 送一个专家各要多久）。 [GLM 的做法](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md)
+
 ### 测完基线后可调的项
 
 按预期收益和把握排序，一次只动一项：
@@ -187,9 +212,9 @@ Maya-M 拷进内存的专家实测是 116 GB，分给两路，空闲的机器每
 
 不升到 v1.2.48：v1.2.46 到 v1.2.48 只改了 Mistral 5 Nano 的引擎。v1.2.45 已含 v1.2.42 对多卡长提示词丢前文的修复。 [1.x 更新记录](https://github.com/mw00/MayaEngine/blob/v1.2.48/CHANGELOG.md) · [长提示词修复](https://github.com/mw00/project-maya/issues/2217)
 
-### Maya 2（2027-01-01 评估）：暂不升级
+### Maya 2（2027-01-01 评估，看到 v2.0.3）：暂不升级
 
-Maya 在 2026-12-31 发布 v2.0.0、次日发布 v2.0.1，仓库改名 MayaEngine。这是重写：每个模型一个引擎的做法取消，旧的 DeepSeek 引擎（`src/ds4`，9.2 万行）整体删除，换成通用引擎 `maya-core` 加一个 761 行的 DeepSeek 模块。1.x 不再更新。 [v2 更新记录](https://github.com/mw00/MayaEngine/blob/v2.0.1/CHANGELOG.md)
+Maya 在 2026-12-31 发布 v2.0.0，次日一天之内发布 v2.0.1、v2.0.2 和 v2.0.3，仓库改名 MayaEngine。这是重写：每个模型一个引擎的做法取消，旧的 DeepSeek 引擎（`src/ds4`，9.2 万行）整体删除，换成通用引擎 `maya-core` 加一个 761 行的 DeepSeek 模块。1.x 不再更新。 [v2 更新记录](https://github.com/mw00/MayaEngine/blob/v2.0.3/CHANGELOG.md)
 
 它有本机想要的东西：
 
@@ -197,16 +222,28 @@ Maya 在 2026-12-31 发布 v2.0.0、次日发布 v2.0.1，仓库改名 MayaEngin
 - **长提示词跳过后半段的层是模块自带的策略**，不再取决于层怎么分。
 - **启动快。** 作者在 9 张卡上测，就绪 4.5 秒，旧引擎 40 秒以上。V100 是作者的验证机型之一（3 张 32 GB）。 [切换记录](https://github.com/mw00/MayaEngine/blob/v2.0.1/docs/maya-core/CUTOVER_PARITY_RECORDS.md)
 
-但对这台机器和这个模型，v2.0.1 现在还不是升级：
+v2.0.2 和 v2.0.3 补上了一部分，按更新记录（都没有本机或 V100 上的数字）：
 
-- **安装目录里没有 Maya-M。** v2 的 DeepSeek 只列了 Maya-XS 和 Maya-S。引擎内核认得 Maya-M 用的张量类型，但安装流程不认这一档。 [v2 的量化清单](https://github.com/mw00/MayaEngine/blob/v2.0.1/maya_app/install/_hf_catalog.py#L149-L166)
-- **DeepSeek 的草稿模型在显卡上还不能用。** v2.0.1 的发布说明把它列为已知限制，留给 v2.0.2。本机草稿模型让生成从 30 提到 45 tok/s。 [v2.0.1 发布说明](https://github.com/mw00/MayaEngine/releases/tag/v2.0.1) · [草稿被关掉的报告](https://github.com/mw00/MayaEngine/issues/2466)
-- **专家在内存里时有人报告大幅变慢。** 一张 A40 上同一个模型从 27 到 35 tok/s 掉到 6.5 到 7.6，作者确认是内存专家这条路的问题，v2.0.1 修了一部分。本机 116 GB 专家在内存里，走的正是这条路。v2 还没有任何 V100 跑 DeepSeek 的数字。 [变慢的报告](https://github.com/mw00/MayaEngine/issues/2465)
+- **DeepSeek 的草稿模型能在显卡上跑了**（v2.0.2）。v2.0.1 把它列为已知限制。本机草稿模型让生成从 30 提到 45 tok/s。 [草稿被关掉的报告](https://github.com/mw00/MayaEngine/issues/2466)
+- **DeepSeek 多卡合算时每张卡只装自己那一份专家**（v2.0.3），不再各卡重复装热门专家；常驻显存的专家成批执行。这是针对“专家在内存里时大幅变慢”的报告做的：一张 A40 上同一个模型从 27 到 35 tok/s 掉到 6.5 到 7.6。本机 116 GB 专家在内存里，走的正是这条路。 [变慢的报告](https://github.com/mw00/MayaEngine/issues/2465)
+
+对这台机器和这个模型，v2.0.3 仍然不是现在就该换的：
+
+- **安装目录里还是没有 Maya-M。** v2 的 DeepSeek 只列了 Maya-XS 和 Maya-S。引擎内核认得 Maya-M 用的张量类型，v2 也能导入本地的 GGUF 并把不认识的量化当作自定义，但 Maya-M 的文件这样能不能跑没有人试过。 [v2 的量化清单](https://github.com/mw00/MayaEngine/blob/v2.0.3/maya_app/install/_hf_catalog.py#L149-L166) · [本地文件的识别](https://github.com/mw00/MayaEngine/blob/v2.0.3/maya_app/install/local_gguf.py#L54-L66)
+- **v2 还没有任何 V100 跑 DeepSeek 的数字。**
 - **作者自己的切换记录里 DeepSeek 还是“部分通过”：** 正式对比里生成速度是旧引擎的 92.6%，质量对比（KLD）待做。
 - **v2.0.1 才修掉 V100 上 IQ2_XXS 模型的一个崩溃**，Maya-M 有这种张量。
 - **调优要重来。** 旧引擎的 DeepSeek 设置有 709 个，v2 剩 91 个，本文用过的 `DS4_FLOW`、`MAYA_DS4_SLOT_KEEP` 等都没有了；命令也换了（`./setup.sh --model ds4 --quant …`、`./maya.sh launch`），本套件的 i6 步骤都要改写。
 
-做法：1.2.45 继续用。等 v2 同时满足三条再并排试装，不动现有目录，模型文件可以直接复用：DeepSeek 的草稿模型修好；Maya-M 进了安装清单，或者本机改用 Maya-S；有人报告了 V100 上 DeepSeek 的速度。在那之前，先用 `i6-nvlink` 弄清本机卡间直访稳不稳：v2 在全互联的卡上默认就会用它。
+做法：1.2.45 继续用。等 v2 同时满足三条再并排试装，不动现有目录，模型文件可以直接复用：
+
+| 条件 | v2.0.3 |
+| --- | --- |
+| DeepSeek 的草稿模型在显卡上能用 | 按更新记录已有（v2.0.2） |
+| Maya-M 进了安装清单，或者确认本地的 Maya-M 文件能导入 | 没有 |
+| 有人报告了 V100 上 DeepSeek 的速度 | 没有 |
+
+什么时候能满足没有依据给日期：作者两天发了四版，但后两条不取决于发版节奏。每三天查一次新版本和这几个 issue。在那之前，先用 `i6-nvlink` 弄清本机卡间直访稳不稳：v2 在全互联的卡上默认就会用它。
 
 **没有人报告过四张 16 GB V100 跑 1214 的速度。** 最接近的几组：8 张 V100 共 176 GB 显存、专家基本全在显卡上，普通文本 45.5 tok/s；一张 32 GB 的 4080 加 64 核 EPYC 和 256 GB DDR4，Maya-M 54.3 tok/s；两张 R9700 加双路老 Xeon，Maya-M 30.7 tok/s。本机的数见上面的实测。 [8×V100 报告](https://github.com/gngglobetech/video-10-benchmarks) · [Maya 实测表](https://github.com/mw00/project-maya/blob/v1.2.45/README.md#how-fast-is-it)
 
