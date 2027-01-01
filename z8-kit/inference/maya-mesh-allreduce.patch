@@ -1,0 +1,533 @@
+diff --git a/src/ds4/ds4_kernels.cu b/src/ds4/ds4_kernels.cu
+index a26bd4f..7a97ba6 100644
+--- a/src/ds4/ds4_kernels.cu
++++ b/src/ds4/ds4_kernels.cu
+@@ -6246,6 +6246,103 @@ __global__ void __launch_bounds__(kThreads) ar_peer_kernel(float* x, int n4, Pee
+ }
+ #endif
+ 
++#if defined(DS4_CUDA_PEER_AR) && !defined(MAYA_USE_HIP)
++// MeshAr's flag words, in their owner's memory
++__device__ __forceinline__ unsigned* mesh_ready(const MeshAr& a, int owner, int slot, int block, int writer) {
++    return a.flags[owner] + ((size_t) slot * kPeerArBlocks + block) * a.nm + writer;
++}
++__device__ __forceinline__ unsigned* mesh_done(const MeshAr& a, int owner, int slot, int block, int reader) {
++    return a.flags[owner] + ((size_t) (2 + slot) * kPeerArBlocks + block) * a.nm + reader;
++}
++__device__ __forceinline__ unsigned* mesh_last(const MeshAr& a, int owner, int slot, int block) {
++    return a.flags[owner] + (size_t) 4 * kPeerArBlocks * a.nm + (size_t) slot * kPeerArBlocks + block;
++}
++// until *flag has reached seq (a flag another member stores into this member's memory); false after timeout ticks
++__device__ __forceinline__ bool mesh_wait(const unsigned* flag, unsigned seq, uint64_t begin, uint64_t timeout) {
++    while ((int) (*(const volatile unsigned*) flag - seq) < 0) {
++        if ((uint64_t) wall_clock64() - begin >= timeout) return false;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++        __nanosleep(100);
++#endif
++    }
++    return true;
++}
++// MeshAr: member mi's partial x (n4 float4s) -> the sum of the nm members' partials in member order.  A block takes
++// the float4s of its grid stride, the same ones on every member (the same n4 and grid), and the flags go block by
++// block
++__global__ void __launch_bounds__(kThreads) ar_mesh_kernel(float* x, int n4, MeshAr a, int mi, unsigned seq) {
++    __shared__ int ok;
++    if (threadIdx.x == 0) ok = (*(volatile unsigned*) a.error & 1u) == 0;
++    __syncthreads();
++    if (!ok) return;   // (a call that timed out poisons every call queued behind it)
++    const int slot = (int) (seq & 1u), block = (int) blockIdx.x;
++    const int step = (int) (gridDim.x * blockDim.x), first = (int) (blockIdx.x * blockDim.x + threadIdx.x);
++    float4* x4 = (float4*) x;
++    // the slot's last call: every reader is done with this block's float4s of it
++    if (threadIdx.x == 0) {
++        const uint64_t begin = (uint64_t) wall_clock64();
++        const unsigned last = *(volatile unsigned*) mesh_last(a, mi, slot, block);
++        for (int m = 0; m < a.nm && ok; ++m)
++            if (m != mi && !mesh_wait(mesh_done(a, mi, slot, block, m), last, begin, a.timeout_ticks)) ok = 0;
++        if (!ok) atomicOr(a.error, 1u);
++    }
++    __syncthreads();
++    if (!ok) return;
++    // this member's partial out: into every other member's pool (push), or into its own (pull)
++    if (a.pull) {
++        float4* mine = (float4*) (a.pool[mi] + (size_t) slot * a.stride);
++        for (int q = first; q < n4; q += step) mine[q] = x4[q];
++    } else {
++        const size_t at = ((size_t) slot * a.nm + mi) * a.stride;
++        for (int q = first; q < n4; q += step) {
++            const float4 v = x4[q];
++            for (int m = 0; m < a.nm; ++m)
++                if (m != mi) ((float4*) (a.pool[m] + at))[q] = v;
++        }
++    }
++    // (every store has arrived before the block says so)
++    __threadfence_system();
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        for (int m = 0; m < a.nm; ++m)
++            if (m != mi) *(volatile unsigned*) mesh_ready(a, m, slot, block, mi) = seq;
++        __threadfence_system();
++        const uint64_t begin = (uint64_t) wall_clock64();
++        for (int m = 0; m < a.nm && ok; ++m)
++            if (m != mi && !mesh_wait(mesh_ready(a, mi, slot, block, m), seq, begin, a.timeout_ticks)) ok = 0;
++        if (!ok) atomicOr(a.error, 1u);
++        __threadfence_system();
++    }
++    __syncthreads();
++    if (!ok) return;
++    // the sums, in member order: this member's partial from x, the others' from its own pool (push) or theirs (pull)
++    for (int q = first; q < n4; q += step) {
++        float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        for (int m = 0; m < a.nm; ++m) {
++            const float4 p = m == mi ? x4[q]
++                             : a.pull ? ld_fresh((const float4*) (a.pool[m] + (size_t) slot * a.stride) + q)
++                                      : ld_fresh((const float4*) (a.pool[mi] + ((size_t) slot * a.nm + m) * a.stride) + q);
++            if (m == 0) v = p;
++            else {
++                v.x = __fadd_rn(v.x, p.x);
++                v.y = __fadd_rn(v.y, p.y);
++                v.z = __fadd_rn(v.z, p.z);
++                v.w = __fadd_rn(v.w, p.w);
++            }
++        }
++        x4[q] = v;
++    }
++    // this block has read every partial of the call: the writers may use the slot again
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        for (int m = 0; m < a.nm; ++m)
++            if (m != mi) *(volatile unsigned*) mesh_done(a, m, slot, block, mi) = seq;
++        *(volatile unsigned*) mesh_last(a, mi, slot, block) = seq;
++        __threadfence_system();
++    }
++}
++#endif
++
+ // two members (DS4_AR2, a chunk's all-reduces): the put and the sums pipelined.  Each block cuts its contiguous range
+ // of the row in pieces of kAr2Piece float4s, puts piece k out, flags it (its progress word: seq << 12 | k + 1, after a
+ // system fence) and then sums piece k - 1 - so a member's link carries its rows out while it reads the other's in,
+@@ -9159,6 +9256,27 @@ void peer_ar_preload() {
+ }
+ #endif
+ 
++#if defined(DS4_CUDA_PEER_AR) && !defined(MAYA_USE_HIP)
++bool allreduce_mesh(float* x, int n, const MeshAr& a, int mi, unsigned seq, cudaStream_t s) {
++    if (!x || (reinterpret_cast<uintptr_t>(x) & 15u) || n <= 0 || n % 4 || a.nm < 2 || a.nm > kMeshMax || mi < 0 ||
++        mi >= a.nm || !a.error || !a.timeout_ticks || a.stride < size_t(n) || a.stride % 4) return false;
++    for (int m = 0; m < a.nm; ++m)
++        if (!a.pool[m] || (reinterpret_cast<uintptr_t>(a.pool[m]) & 15u) || !a.flags[m]) return false;
++    const int blocks = std::max(1, std::min(kPeerArBlocks, cdiv(n / 4, kThreads)));
++    ar_mesh_kernel<<<blocks, kThreads, 0, s>>>(x, n / 4, a, mi, seq);
++    return cudaPeekAtLastError() == cudaSuccess;
++}
++// (peer_ar_preload's reason: a first launch beside a member that already spins never returns)
++void mesh_ar_preload() {
++    cudaFuncAttributes fa{};
++    (void) cudaFuncGetAttributes(&fa, ar_mesh_kernel);
++    (void) cudaGetLastError();
++}
++#else
++bool allreduce_mesh(float*, int, const MeshAr&, int, unsigned, cudaStream_t) { return false; }
++void mesh_ar_preload() {}
++#endif
++
+ // allreduce_dma with DS4_AR_F16=0: its pieces' schedule with the FP32 partials (x's own rows out, no FP16 copy) - the
+ // copies out on aux's s2 (the D2H engine), the sums (ar_sum_zc_kernel) and the gather (ar_from_zc_kernel) by the SMs
+ // from host memory; past DS4_AR_ZC's members or without aux, ar_rs_kernel.  The rows and the sums are F32-sized
+diff --git a/src/ds4/ds4_kernels.cuh b/src/ds4/ds4_kernels.cuh
+index d74db11..95634f2 100644
+--- a/src/ds4/ds4_kernels.cuh
++++ b/src/ds4/ds4_kernels.cuh
+@@ -747,6 +747,39 @@ struct PeerAr {
+ bool allreduce_peer(float* x, int n, const PeerAr& a, int mi, unsigned seq, cudaStream_t s);
+ /// load the transports' kernels on the current device before any of them spins (CUDA lazy loading; HIP: no-op)
+ void peer_ar_preload();
++/// An exact all-reduce among the 2 to kMeshMax members of a group whose GPUs all reach one another's memory
++/// (MAYA_DS4_AR_MESH).  No member is special: each owns a pool in its own memory and every pair of members exchanges
++/// directly, where DS4_AR_P2P sends every member through the group's first GPU and the pair's transport above stops
++/// at two.
++///   push (pull = 0): a member stores its partial into its slot of every other member's pool, and every member sums
++///     what it was sent.  A pool: [2 slots][nm writers][stride] floats.
++///   pull (pull = 1): a member stores its partial into its own pool, and every member reads the others' partials out
++///     of theirs.  A pool: [2 slots][stride] floats.
++/// Either way a flag is stored into the memory of the member that waits for it, so every wait reads local memory:
++/// ready[slot][block][writer] once a writer's block of its partial is in place for the flag's owner, and
++/// done[slot][block][reader] once a reader's block has read the owner's partial.  A member sums the partials in member
++/// order, its own from x, so every member ends with the same bits.  A call takes slot seq & 1; before it writes, a
++/// block waits until every reader is done with the slot's last call (last[slot][block], the block's own record), so
++/// the calls need no order between a member's streams.  Every wait is bounded: a timeout sets the sticky *error,
++/// which the caller MUST check, and every later call returns at once.  Calls must have matching shapes and sequence
++/// on every member, with no skipped calls; flags start at 0 and the first sequence is above 0.
++constexpr int kMeshMax = 16;
++struct MeshAr {
++    float* pool[kMeshMax] = {};       // pool[m]: member m's pool, in member m's memory
++    unsigned* flags[kMeshMax] = {};   // flags[m]: member m's flag words (mesh_flag_words), in member m's memory
++    unsigned* error = nullptr;        // this member's own sticky error word
++    size_t stride = 0;                // floats a call reduces at most (a longer row goes in pieces)
++    uint64_t timeout_ticks = 0;       // wall_clock64 ticks a wait may take
++    int nm = 0;
++    int pull = 0;
++};
++/// a member's flag words: ready and done, [2][2 slots][kPeerArBlocks][nm], then last, [2 slots][kPeerArBlocks]
++inline size_t mesh_flag_words(int nm) { return (size_t) 4 * kPeerArBlocks * nm + (size_t) 2 * kPeerArBlocks; }
++/// a member's pool, in floats
++inline size_t mesh_pool_floats(int nm, size_t stride, bool pull) { return (size_t) 2 * (pull ? 1 : nm) * stride; }
++bool allreduce_mesh(float* x, int n, const MeshAr& a, int mi, unsigned seq, cudaStream_t s);
++/// load the mesh kernel on the current device before any launch of it spins (CUDA lazy loading)
++void mesh_ar_preload();
+ enum class PeerTransport { host, ar2, peer };
+ struct PeerCalibration {
+     PeerTransport selected = PeerTransport::host;
+diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
+index af91298..508cd43 100644
+--- a/src/ds4/ds4_model.cu
++++ b/src/ds4/ds4_model.cu
+@@ -1525,6 +1525,11 @@ struct Group {
+     // a decode window's exact peer transport (DS4_HIP_PEER_AR_DECODE): two slots of kWin rows a rank
+     std::array<PeerAr, 2> peer_ar{};
+     bool peer_ar_on = false;
++    // MAYA_DS4_AR_MESH: every member's chunk and window all-reduces straight between the members' GPUs, a MeshAr a
++    // member (init_mesh_ar).  With it peer_arb_on / peer_ar_on are set as well - the prompt path's and the windows'
++    // "a peer transport sums here" - and the two arrays above stay empty
++    bool mesh_on = false;
++    std::vector<MeshAr> mesh_arb, mesh_ar;
+ #endif
+     // the head group: the members' logits shares on their way to the lead, two slots (by seq), their flags and the
+     // lead's acknowledgements (host-mapped)
+@@ -7833,6 +7838,9 @@ struct Model::Impl {
+ #if defined(MAYA_USE_HIP) || defined(DS4_CUDA_PEER_AR)
+         if (!init_peer_ar(err)) return false; // after expert placement: optional scratch does not shrink the expert cache
+         if (!init_peer_window(err)) return false; // the decode windows' peer pool (DS4_HIP_PEER_AR_DECODE)
++#if !defined(MAYA_USE_HIP)
++        if (!init_mesh_ar(err)) return false;     // MAYA_DS4_AR_MESH: groups of any size, where no pair transport is on
++#endif
+ #endif
+         // Opt-in startup work only: a calibration of one representative layer does not prepare every
+         // CPU format, nor both one-token and multi-token backends. Never defer their parity checks to a
+@@ -26846,6 +26854,274 @@ struct Model::Impl {
+         cudaSetDevice(original_device);
+         return true;
+     }
++#if !defined(MAYA_USE_HIP)
++    // MAYA_DS4_AR_MESH=push | pull (1: push; unset / 0: the transports as before): a group's all-reduces straight
++    // between its members' GPUs, every pair of them directly (MeshAr) - for a group of any size up to kMeshMax whose
++    // GPUs all have peer access to one another (NVLink, or P2P over PCIe), where the pair's transports above stop at
++    // two members and DS4_AR_P2P sends every member through the group's first GPU.  Each member owns one allocation,
++    // granted to the other members alone (ds4_peer_vmm: no context-wide peer access): its flags, a pool for a decode
++    // window's rows and a pool for a piece of a chunk's row (DS4_AR_MESH_PIECE_MIB MiB of floats, 8; a chunk's row
++    // goes in pieces, chunk_allreduce_on).  The pools are checked before they are used: every member must end with
++    // the same exact sums of rows of small whole numbers.  A group that cannot take it keeps its transport, and the
++    // log says why
++    bool init_mesh_ar(std::string& err) {
++        const char* opt = ds4_env("DS4_AR_MESH");
++        if (opt == nullptr || std::strcmp(opt, "0") == 0) return true;
++        const bool pull = std::strcmp(opt, "pull") == 0;
++        if (!pull && std::strcmp(opt, "push") != 0 && std::strcmp(opt, "1") != 0) {
++            err = "DS4_AR_MESH takes 0, 1, push or pull";
++            return false;
++        }
++        int original_device = 0;
++        cudaGetDevice(&original_device);
++        static const double timeout_s = [] {
++            const char* e = ds4_env("DS4_PEER_AR_TIMEOUT_S");
++            const double v = e ? std::atof(e) : 60.0;
++            return v > 0 ? v : 60.0;
++        }();
++        static const size_t piece_floats = [] {
++            const char* e = ds4_env("DS4_AR_MESH_PIECE_MIB");
++            const long v = e ? std::atol(e) : 8;
++            return (size_t) std::max(1L, std::min(v, 1024L)) << 18;   // (a MiB of floats: 2^18)
++        }();
++        const auto page = [](size_t b) { return (b + 4095) & ~(size_t) 4095; };
++        for (Group& G : groups) {
++            const int nm = (int) G.mem.size();
++            if (nm < 2 || G.peer_arb_on || G.peer_ar_on) continue;   // (one GPU, or a pair whose own transport is on)
++            std::vector<int> ids;
++            for (int m : G.mem) ids.push_back(devs[(size_t) m].id);
++            const auto skip = [&](const std::string& why) {
++                std::fprintf(stderr, "ds4: mesh all-reduce not taken by the group of %d from GPU%d (%s); its transport "
++                                     "as before\n", nm, ids[0], why.c_str());
++            };
++            if (nm > kMeshMax) {
++                skip("more than " + std::to_string(kMeshMax) + " members");
++                continue;
++            }
++            if (G.ar.stride == 0 || G.ar.stride % 4 != 0 || G.ar.stride > (size_t) INT_MAX) {
++                skip("a window's rows do not go in float4s");
++                continue;
++            }
++            bool reach = true;
++            for (int i = 0; i < nm; ++i)
++                for (int j = 0; j < nm; ++j) {
++                    int can = 0;
++                    if (i != j && (cudaDeviceCanAccessPeer(&can, ids[(size_t) i], ids[(size_t) j]) != cudaSuccess || !can))
++                        reach = false;
++                }
++            (void) cudaGetLastError();
++            if (!reach) {
++                skip("not every pair of its GPUs has peer access");
++                continue;
++            }
++            // a member's allocation: the windows' flags, the chunks' flags, the windows' pool, the chunks' pool
++            const size_t win = G.ar.stride;
++            const size_t piece = chunk > 0 && G.arb.stride > 0 ? std::min(G.arb.stride, piece_floats) / 4 * 4 : 0;
++            const size_t flag_bytes = page(mesh_flag_words(nm) * sizeof(unsigned));
++            const size_t win_bytes = page(mesh_pool_floats(nm, win, pull) * sizeof(float));
++            const size_t piece_bytes = page(mesh_pool_floats(nm, piece, pull) * sizeof(float));
++            const size_t total = 2 * flag_bytes + win_bytes + piece_bytes;
++            std::vector<vmm::Buf> bufs((size_t) nm);
++            std::vector<unsigned*> errors((size_t) nm, nullptr);
++            const auto release = [&] {
++                for (int m = 0; m < nm; ++m) {
++                    vmm::release(bufs[(size_t) m]);
++                    if (errors[(size_t) m] != nullptr) {
++                        cudaSetDevice(ids[(size_t) m]);
++                        cudaFree(errors[(size_t) m]);
++                        errors[(size_t) m] = nullptr;
++                    }
++                }
++                (void) cudaGetLastError();
++            };
++            bool ok = true;
++            std::string why;
++            for (int m = 0; m < nm && ok; ++m) {
++                std::vector<int> others;
++                for (int k = 0; k < nm; ++k)
++                    if (k != m) others.push_back(ids[(size_t) k]);
++                size_t available = 0, all = 0;
++                // (the check below needs a row of its own on every member; 64 MiB stay free, and no expert is moved
++                // to make room - init_peer_ar's rule)
++                const size_t need = total + std::max(win, piece) * sizeof(float) + (64ull << 20);
++                if (cudaSetDevice(ids[(size_t) m]) != cudaSuccess || cudaMemGetInfo(&available, &all) != cudaSuccess ||
++                    available < need) {
++                    why = "GPU" + std::to_string(ids[(size_t) m]) + " has " + std::to_string(available >> 20) +
++                          " MiB free, needs " + std::to_string(need >> 20) + " (a larger --reserve-mib, or a smaller "
++                          "DS4_AR_MESH_PIECE_MIB)";
++                    ok = false;
++                    break;
++                }
++                std::string vw;
++                if (!vmm::alloc(ids[(size_t) m], others, total, bufs[(size_t) m], vw)) {
++                    why = vw;
++                    ok = false;
++                    break;
++                }
++                cudaSetDevice(ids[(size_t) m]);
++                ok = cudaMalloc((void**) &errors[(size_t) m], 2 * sizeof(unsigned)) == cudaSuccess &&
++                     cudaMemset(errors[(size_t) m], 0, 2 * sizeof(unsigned)) == cudaSuccess &&
++                     cudaDeviceSynchronize() == cudaSuccess;
++                if (!ok) why = "no memory for the error words on GPU" + std::to_string(ids[(size_t) m]);
++                mesh_ar_preload();   // (before any member's kernel spins)
++            }
++            if (!ok) {
++                (void) cudaGetLastError();
++                release();
++                skip(why);
++                continue;
++            }
++            std::vector<MeshAr> mw((size_t) nm), mc((size_t) nm);
++            for (int m = 0; m < nm; ++m) {
++                for (MeshAr* a : {&mw[(size_t) m], &mc[(size_t) m]}) {
++                    a->nm = nm;
++                    a->pull = pull ? 1 : 0;
++                    a->timeout_ticks = (uint64_t) (1e9 * timeout_s);   // (wall_clock64 on CUDA: nanoseconds)
++                }
++                mw[(size_t) m].stride = win;
++                mc[(size_t) m].stride = piece;
++                mw[(size_t) m].error = errors[(size_t) m];
++                mc[(size_t) m].error = errors[(size_t) m] + 1;
++                for (int k = 0; k < nm; ++k) {
++                    char* base = (char*) bufs[(size_t) k].ptr;
++                    mw[(size_t) m].flags[k] = (unsigned*) base;
++                    mc[(size_t) m].flags[k] = (unsigned*) (base + flag_bytes);
++                    mw[(size_t) m].pool[k] = (float*) (base + 2 * flag_bytes);
++                    mc[(size_t) m].pool[k] = (float*) (base + 2 * flag_bytes + win_bytes);
++                }
++            }
++            double win_ms = 0, piece_ms = 0;
++            ok = mesh_check(ids, mw, (int) win, 2 * flag_bytes, bufs, win_ms, why) &&
++                 (piece == 0 || mesh_check(ids, mc, (int) piece, 2 * flag_bytes, bufs, piece_ms, why));
++            if (!ok) {
++                bool drained = true;   // (a member that still spins may read these buffers: never released under it)
++                for (int id : ids) drained = cudaSetDevice(id) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess && drained;
++                if (!drained) {
++                    cudaSetDevice(original_device);
++                    err = "mesh all-reduce check did not drain; reload required";
++                    return false;
++                }
++                release();
++                skip("its check failed: " + why);
++                continue;
++            }
++            for (int m = 0; m < nm; ++m) {
++                Dev& d = devs[(size_t) G.mem[(size_t) m]];
++                vmm_bufs.push_back(bufs[(size_t) m]);   // (not cudaFree's: released with the process)
++                d.allocs.push_back(errors[(size_t) m]);
++                d.scratch += bufs[(size_t) m].size + 2 * sizeof(unsigned);
++            }
++            G.mesh_ar = mw;
++            G.mesh_arb = piece > 0 ? mc : std::vector<MeshAr>();
++            G.mesh_on = true;
++            G.peer_ar_on = true;
++            G.peer_arb_on = piece > 0;
++            std::fprintf(stderr, "ds4: mesh all-reduce (%s) on the group of %d from GPU%d: every pair of its GPUs directly, "
++                                 "%zu MiB a member; a window's %zu floats in %.3f ms, a chunk's piece of %zu floats in "
++                                 "%.3f ms (MAYA_DS4_AR_MESH)\n",
++                         pull ? "pull" : "push", nm, ids[0], bufs[0].size >> 20, win, win_ms, piece, piece_ms);
++        }
++        cudaSetDevice(original_device);
++        return true;
++    }
++    // A pool before its first use, and what a call takes: on every member a row of small whole numbers, whose sums are
++    // exact in any order, through four calls - both slots, and each slot's second use.  Every member must end with the
++    // same row, the one the host adds up.  The flags go back to zero afterwards: the engine's own sequences start over.
++    // ms: a call after the first, from its launches to the last member's end.  It returns with every member's kernels
++    // ended, or with the rows left allocated where a member did not come back (the caller then refuses to go on)
++    bool mesh_check(const std::vector<int>& ids, const std::vector<MeshAr>& ma, int n, size_t flag_bytes,
++                    const std::vector<vmm::Buf>& bufs, double& ms, std::string& why) {
++        const int nm = (int) ids.size();
++        std::vector<float*> x((size_t) nm, nullptr);
++        std::vector<std::vector<float>> part((size_t) nm, std::vector<float>((size_t) n));
++        std::vector<float> want((size_t) n, 0.0f), got((size_t) n);
++        for (int m = 0; m < nm; ++m)
++            for (int q = 0; q < n; ++q) {
++                part[(size_t) m][(size_t) q] = (float) ((q + 3 * m) % 17 + m);
++                want[(size_t) q] += part[(size_t) m][(size_t) q];
++            }
++        bool ok = true;
++        for (int m = 0; m < nm && ok; ++m)
++            ok = cudaSetDevice(ids[(size_t) m]) == cudaSuccess &&
++                 cudaMalloc((void**) &x[(size_t) m], (size_t) n * sizeof(float)) == cudaSuccess;
++        if (!ok) why = "no memory for the check's rows";
++        const int calls = 4;
++        double spent = 0;
++        for (int call = 1; call <= calls && ok; ++call) {
++            for (int m = 0; m < nm && ok; ++m)
++                ok = cudaSetDevice(ids[(size_t) m]) == cudaSuccess &&
++                     cudaMemcpy(x[(size_t) m], part[(size_t) m].data(), (size_t) n * sizeof(float),
++                                cudaMemcpyHostToDevice) == cudaSuccess;
++            const double t0 = now_ms();
++            // every member's kernel in flight before any is waited for: each waits for the others' flags
++            for (int m = 0; m < nm && ok; ++m)
++                ok = cudaSetDevice(ids[(size_t) m]) == cudaSuccess &&
++                     allreduce_mesh(x[(size_t) m], n, ma[(size_t) m], m, (unsigned) call, nullptr);
++            if (!ok) {
++                why = "a launch failed";
++                break;
++            }
++            for (int m = 0; m < nm && ok; ++m) {
++                unsigned error = 0;
++                ok = cudaSetDevice(ids[(size_t) m]) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess &&
++                     cudaMemcpy(&error, ma[(size_t) m].error, sizeof(error), cudaMemcpyDeviceToHost) == cudaSuccess;
++                if (!ok) why = "GPU" + std::to_string(ids[(size_t) m]) + " failed in call " + std::to_string(call);
++                else if (error != 0) {
++                    why = "GPU" + std::to_string(ids[(size_t) m]) + " timed out waiting for another member in call " +
++                          std::to_string(call);
++                    ok = false;
++                }
++            }
++            if (call > 1) spent += now_ms() - t0;
++            for (int m = 0; m < nm && ok; ++m) {
++                ok = cudaSetDevice(ids[(size_t) m]) == cudaSuccess &&
++                     cudaMemcpy(got.data(), x[(size_t) m], (size_t) n * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess;
++                if (ok && std::memcmp(got.data(), want.data(), (size_t) n * sizeof(float)) != 0) {
++                    why = "GPU" + std::to_string(ids[(size_t) m]) + " has other sums than the host in call " +
++                          std::to_string(call);
++                    ok = false;
++                }
++            }
++        }
++        ms = ok ? spent / (calls - 1) : 0.0;
++        // every member's kernels ended (after a failure a member may spin until its timeout): then nothing reads the
++        // rows or the flags any more
++        bool drained = true;
++        for (int m = 0; m < nm; ++m)
++            drained = cudaSetDevice(ids[(size_t) m]) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess && drained;
++        if (drained) {
++            for (int m = 0; m < nm; ++m) {
++                cudaSetDevice(ids[(size_t) m]);
++                if (x[(size_t) m] != nullptr) cudaFree(x[(size_t) m]);
++                if (ok && (cudaMemset(bufs[(size_t) m].ptr, 0, flag_bytes) != cudaSuccess ||
++                           cudaDeviceSynchronize() != cudaSuccess)) {
++                    why = "the flags did not go back to zero";
++                    ok = false;
++                }
++            }
++        } else if (ok) {
++            why = "a GPU did not come back";
++            ok = false;
++        }
++        (void) cudaGetLastError();
++        return ok;
++    }
++    // MeshAr's error words after a run (check_peer_ar): a wait that timed out leaves the model's state invalid
++    void check_mesh(Group& G, const std::vector<MeshAr>& ma, const char* kind) {
++        for (size_t m = 0; m < ma.size(); ++m) {
++            Dev& d = devs[(size_t) G.mem[m]];
++            cudaSetDevice(d.id);
++            unsigned error = 0;
++            const auto sync_status = cudaStreamSynchronize(d.st);
++            const auto copy_status = cudaMemcpy(&error, ma[m].error, sizeof(error), cudaMemcpyDeviceToHost);
++            if (sync_status != cudaSuccess || copy_status != cudaSuccess || error) {
++                std::fprintf(stderr, "MESH_AR_FAILURE kind=%s gpu=%d rank=%zu stream_status=%d copy_status=%d error=%u\n",
++                             kind, d.id, m, int(sync_status), int(copy_status), error);
++                peer_ar_failed = true;
++            }
++        }
++    }
++#endif
+     bool any_window_peer() const {
+         for (const Group& G : groups) if (G.peer_ar_on) return true;
+         return false;
+@@ -26883,6 +27159,13 @@ struct Model::Impl {
+             }
+         };
+         for (Group& G : groups) {
++#if !defined(MAYA_USE_HIP)
++            if (G.mesh_on) {   // (its own error words: the pair's arrays are empty)
++                if (!window_only && !G.mesh_arb.empty()) check_mesh(G, G.mesh_arb, "chunk");
++                check_mesh(G, G.mesh_ar, "window");
++                continue;
++            }
++#endif
+             if (G.peer_arb_on && !window_only) check(G, G.peer_arb, "chunk");
+             if (G.peer_ar_on) check(G, G.peer_ar, "window");
+         }
+@@ -27041,6 +27324,7 @@ struct Model::Impl {
+     bool window_peer(const Dev& d, int n) const {
+ #if defined(MAYA_USE_HIP) || defined(DS4_CUDA_PEER_AR)
+         const Group& G = groups[(size_t) d.grp];
++        if (G.mesh_on) return true;   // (MAYA_DS4_AR_MESH: every window, a single token's too)
+         return G.peer_ar_on && (n > g.dim || peer_window_mode() >= 2);
+ #else
+         (void) d;
+@@ -27053,6 +27337,11 @@ struct Model::Impl {
+         Group& G = groups[(size_t) d.grp];
+         if (window_peer(d, n)) {
+             // A failed launch cannot silently switch a single rank to another transport.
++            if (G.mesh_on) {
++                if (!allreduce_mesh(buf, n, G.mesh_ar[(size_t) mi], mi, ++d.ar_seq, s))
++                    peer_ar_failed.store(true, std::memory_order_relaxed);
++                return;
++            }
+             if (!allreduce_peer(buf, n, G.peer_ar[(size_t) mi], mi, ++d.ar_seq, s))
+                 peer_ar_failed.store(true, std::memory_order_relaxed);
+             return;
+@@ -27080,6 +27369,17 @@ struct Model::Impl {
+                 cudaEventRecord(c.ar_go, d2h_src_s);
+                 cudaStreamWaitEvent(s, c.ar_go, 0);
+             }
++            if (pg.mesh_on) {   // (MAYA_DS4_AR_MESH: the row in pieces of the pool's slot, each its own exact round)
++                const MeshAr& ma = pg.mesh_arb[(size_t) mi];
++                const int piece = (int) std::min<size_t>(ma.stride, (size_t) INT_MAX);
++                for (int off = 0; off < n; off += piece) {
++                    if (!allreduce_mesh(buf + off, std::min(piece, n - off), ma, mi, ++c.arb_seq, s)) {
++                        peer_ar_failed.store(true, std::memory_order_relaxed);
++                        return false;
++                    }
++                }
++                return true;
++            }
+             // The row in slices of the pool's slot (the whole row at once where two full rows fit; a piece ring's
+             // kPeerPiece floats else), each its own exact two-rank round.
+             const PeerAr& pa = pg.peer_arb[(size_t) mi];
