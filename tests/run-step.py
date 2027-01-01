@@ -41,6 +41,8 @@ case "$*" in
             'Tesla V100-SXM2-16GB, 00000000:3B:00.0, 61, 58, 291.50, 3, 8, 0' ;;
     *--query-gpu=name*) echo 'Tesla V100-SXM2-16GB' ;;
     '-q -d ECC,POWER,TEMPERATURE,PAGE_RETIREMENT') echo gpu-snapshot ;;
+    -L) echo 'GPU 1: Tesla V100-SXM2-16GB' ;;
+    'topo -m') echo 'GPU1 X NV2 NV2 NV2' ;;
     '--query-gpu=uuid,pci.bus_id,pcie.link.gen.current,pcie.link.width.current --format=csv') echo pcie-link ;;
     *) printf 'Unexpected nvidia-smi arguments: %s\\n' "$*" >&2; exit 2 ;;
 esac
@@ -1148,6 +1150,63 @@ exit "$status"
     assert sorted(path.name for path in (maya / "runs").glob("layout-*")) == ["layout-pipeline.log"]
     (root / "together-fails").unlink()
     (root / "quick").unlink()
+
+    # After a freeze: the report reads the kernel's log of the start before this one, shows the layout run that was
+    # cut short and the engine's last lines, and removes the config copy that run left behind.
+    stub(fake_bin / "journalctl", 'echo "journal $*"')
+    (maya / "runs" / "layout-together-nvlink.json").write_text("{}\n")
+    direct = "ds4: DS4_AR_P2P: 673.7 MB of all-reduce buffers in their group's first GPU, peers reaching them directly"
+    (maya / "maya-bench.log").write_text(f"ds4: loading 3\n{direct}\nnoise\nds4 prompt stream, CUDA0: 2048 tokens\n")
+    result = run("i6-crash-report", "now", target=build_step)
+    assert result.returncode == 2, result.stdout
+    result = run("i6-crash-report", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # (This test's copy of the script has every " -b " as " -f ", for the block devices that are files here.)
+    assert "\njournal -k -f -1 --no-pager\n" in result.stdout and "\njournal -f -1 --no-pager\n" in result.stdout, result.stdout
+    assert re.search(r"\njournal -k -f -1 --no-pager -g Xid\|NVRM\|.*lockup.*\n", result.stdout), result.stdout
+    assert "\nGPU 1: Tesla V100-SXM2-16GB\n" in result.stdout and "\nGPU1 X NV2 NV2 NV2\n" in result.stdout, result.stdout
+    # The newest layout run is the one above whose second layout failed.
+    assert result.stdout.count("The speed test failed with these layouts: together-host. ") >= 1, result.stdout
+    assert f"\n{direct}\nds4 prompt stream, CUDA0: 2048 tokens\n" in result.stdout and "\nnoise\n" not in result.stdout, result.stdout
+    assert "\nds4: loading 3\n" not in result.stdout and not list((maya / "runs").glob("layout-*.json")), result.stdout
+    stub(fake_bin / "journalctl", "echo kernel-capture")
+
+    # The NVLink test: compiled for the V100s and run three times on them, the P1000 left out, with the kernel told to
+    # restart after a lockup and its settings put back afterwards.
+    kept_sysctl = (fake_bin / "sysctl").read_text()
+    stub(fake_bin / "sysctl", record + '[[ "$1" != -n ]] || printf "0\\n1\\n5\\n"')
+    stub(fake_bin / "nvcc", record + """while (( $# > 1 )); do [[ "$1" != -o ]] || out=$2; shift; done
+printf '%s\\n' '#!/bin/bash' 'echo "peer-sum $CUDA_DEVICE_ORDER $CUDA_VISIBLE_DEVICES $*" >> "$Z8_FIXTURE/build.log"' \\
+    'exit "$(cat "$Z8_FIXTURE/peer-exit" 2>/dev/null || echo 0)"' > "$out"
+chmod +x "$out"
+""")
+    nvlink = root / "z8-burnin" / "nvlink"
+    stub(fake_bin / "pgrep", "echo 4242")
+    order.unlink()
+    result = run("i6-nvlink", target=build_step)
+    assert result.returncode == 2 and "Stop Maya first" in result.stdout and not order.exists(), result.stdout
+    stub(fake_bin / "pgrep", "exit 1")
+    result = run("i6-nvlink", target=build_step)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = order.read_text().splitlines()
+    peer = f"peer-sum PCI_BUS_ID 1,2,3,4 {nvlink}/progress.txt "
+    assert lines == [
+        f"nvcc -O3 -std=c++17 -arch=sm_70 -Xcompiler=-pthread host/peer-sum.cu -o {nvlink}/peer-sum",
+        "sysctl -n kernel.hardlockup_panic kernel.softlockup_panic kernel.panic",
+        "sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30",
+        peer + "20 0 0 1 16 64 256", peer + "20 0 1 64 256 512", peer + "50 12 1 64 256 512",
+        "sysctl -w kernel.hardlockup_panic=0 kernel.softlockup_panic=1 kernel.panic=5"], lines
+    assert re.fullmatch(r"run of \S+ on cards 1,2,3,4\n", (nvlink / "progress.txt").read_text()), (nvlink / "progress.txt").read_text()
+    # A test that fails ends the step with its status, after the first run, and the kernel's settings still go back.
+    (root / "peer-exit").write_text("1\n")
+    order.unlink()
+    result = run("i6-nvlink", target=build_step)
+    lines = order.read_text().splitlines()
+    assert result.returncode == 1 and len([line for line in lines if line.startswith("peer-sum ")]) == 1, result.stdout
+    assert lines[-1] == "sysctl -w kernel.hardlockup_panic=0 kernel.softlockup_panic=1 kernel.panic=5", lines
+    (root / "peer-exit").unlink()
+    (fake_bin / "sysctl").write_text(kept_sysctl)
+    (fake_bin / "nvcc").unlink()
 
     # All of it in one go: the speed test before and after the calibration, then the load test.
     order.unlink()

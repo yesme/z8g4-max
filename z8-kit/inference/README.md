@@ -114,6 +114,20 @@ bash host/run-step.sh i6-maya-layout
 
 每次测速都开引擎的两项统计，结束后打印：模型怎么放、卡怎么成组、汇总走哪条路；每个提示词的时间花在注意力、路由、专家还是层间交接；每张卡收到多少专家、计算等了多久。完整的引擎日志存在 `~/project-maya/runs/layout-*.log`。每种分法用一份改了 `--tp` 的配置副本，Maya 自己的配置不动。 [汇总走哪条路](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-tensor-parallel-2-on-mayas-own-quants)
 
+**死机之后先跑 `i6-crash-report`。** 它打印上一次启动的内核日志末尾，以及其中有关显卡、卡间链路、硬件错误和死锁的行；再打印本次启动的硬件事件、显卡清单和卡间拓扑、被打断的那次 `i6-maya-layout` 的完整日志、引擎最后一次测速的关键行，并删掉那次留下的配置副本。
+
+```bash
+bash host/run-step.sh i6-crash-report
+```
+
+**`i6-nvlink` 单独测卡间直访。** 它编译 `host/peer-sum.cu` 并在全部 V100 上运行：每张卡把自己的一份数据和直接从其他各卡显存里读来的数据相加，所有卡同时进行，结果逐字核对。这正是对称汇总的数据通路：只有远程读，每一对卡之间同时有流量，卡数 2 到 16 都行。先后跑三轮：显卡空着；同时有主机锁页内存经 PCIe 往卡里拷；再加上每张卡先占掉 12 GiB 显存。每轮数据量逐级加大，到每卡 512 MiB。每个结果先落盘再跑下一个，死机后 `~/z8-burnin/nvlink/progress.txt` 里能看到跑到了哪。
+
+```bash
+bash host/run-step.sh i6-nvlink
+```
+
+测试期间它让内核在检测到死锁时 30 秒后自动重启，结束后恢复原设置；内核察觉不到的卡死仍然要按电源键。
+
 **第三个设置 `DS4_YOCO_FLOW=1`：长提示词跳过后半段的层。** 这个模型有 40 层，第 20 到 39 层只通过第 20 层留下的压缩 KV 看更早的 token，所以它们只需要在提示词最后约 2,700 个 token 上完整计算，更早的 token 上第 21 到 39 层可以不算，这些层的专家也不用送。回答除专家求和顺序外不变。Maya 默认只在所有层、或第 20 层以后的层都在同一张卡上时才这样做；本机四张卡各管一段，第 20 层以后跨两张卡，所以默认每个 token 都走完 40 层。`DS4_YOCO_FLOW=1` 把它扩到这种分法，但切点只能落在块的开头，本机一块 16K，所以要和 `DS4_CHUNK_AUTO=1` 一起开才有效，且只对约 3,700 token 以上的新内容起作用。切块本身要多付固定开销，按上面的算式估计长提示词只能快 5% 到 20%，没有测。 [跳层的原理](https://github.com/mw00/project-maya/blob/v1.2.45/docs/SETTINGS.md#deepseek-long-prompts-read-without-the-second-halfs-work) · [判断条件](https://github.com/mw00/project-maya/blob/v1.2.45/src/ds4/ds4_model.cu#L32183-L32187)
 
 **对照 Strata 0.2.48：没有可以拿来的东西。** 它的 DeepSeek 引擎移植自 Maya，代码量不到一半。0.2.44 之后它在多卡读提示词上加了两样：自动把提示词切成两三块让各卡同时工作，相当于 Maya 的 `DS4_CHUNK_AUTO`；提示词缓冲区借用专家槽位，Maya 已有 `DS4_BORROW`。跳层在 Strata 里仍限于单卡或后半段在同一张卡，没有 `DS4_YOCO_FLOW` 这样的开关。0.2.47 的 DeepSeek 提速来自收回闲置的中转槽位，发布说明给的是两张 3090 上读入快 12%。0.2.48 的发布说明没有 DeepSeek 的条目。 [Strata 的切块规则](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L15006-L15044) · [Strata 的跳层条件](https://github.com/Niko1221/Strata/blob/v0.2.48/engine/src/dsv41/ds4_model.cu#L14946-L14961) · [Strata 0.2.47 发布说明](https://github.com/Niko1221/Strata/releases/tag/v0.2.47)

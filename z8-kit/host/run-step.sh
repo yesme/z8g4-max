@@ -61,6 +61,8 @@ Usage: bash host/run-step.sh STEP [ARGS...]
   i6-maya-load [SLOTS...]      15 minutes of four scripted agents on 4 request slots, then on 4 that keep conversations (4k)
   i6-maya-read ['SETTINGS'...] Speed test with each set of Maya's settings for reading prompts on cards in relay, then the load test with the fastest
   i6-maya-layout               Speed test of the cards as a pipeline and of all four on every layer, with the engine's account of a prompt's time
+  i6-crash-report              After a freeze: the kernel's last lines before it, the cards now, and the layout run that was cut short
+  i6-nvlink                    Every V100 sums rows it reads straight from the other cards' memory, all at once, checked word for word
   i6-maya-all                  Setup, speed test, calibration, speed test and the load test in one go; a lost connection does not stop it
   i6-probe [PROBE_ARGS...]      Run the inference probe and print GPU/error evidence
   i7-snapshot [PID]            Capture NUMA, memory, CPU and hardware counter evidence
@@ -536,7 +538,7 @@ install_targets() {
 run_step() {
     local disk id node nodes="${1:-}" size duration count mode pid runner guard samples result=0 missing=0 speed speeds=''
     local cpu_count node_mib
-    local -a selected_nodes found packages
+    local -a selected_nodes found packages words
     local version package ventoy data mount text hash image name
     local names volume=/srv/pmem-model evidence="$HOME/z8-burnin/pmem"
     # Project Maya v1.2.45.
@@ -1568,6 +1570,74 @@ EOF
             printf '\n%s' "$speeds"
             [[ -z "$names" ]] || fail "The speed test failed with these layouts:$names. The engine's logs are in runs/."
             ;;
+        i6-crash-report)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            # The machine froze on 2027-01-01 while four cards on every layer summed their parts in the first card's
+            # memory (DS4_AR_P2P). What the start before this one left behind, and the state now.
+            journalctl --list-boots --no-pager | tail -n 4 || true
+            printf '\n===== the kernel before the freeze: its last lines =====\n'
+            sudo journalctl -k -b -1 --no-pager | tail -n 150 || true
+            printf '\n===== the kernel before the freeze: cards, links, hardware errors, lockups =====\n'
+            sudo journalctl -k -b -1 --no-pager \
+                -g 'Xid|NVRM|nvlink|mce|MCE|Machine check|Hardware Error|AER|pcieport|lockup|LOCKUP|NMI|stall|panic|Oops|BUG:|watchdog|fallen off|DMAR|iommu' |
+                tail -n 100 || true
+            printf '\n===== everything else before the freeze: the last lines =====\n'
+            sudo journalctl -b -1 --no-pager | tail -n 40 || true
+            printf '\n===== crash records kept across the restart =====\n'
+            sudo find /var/lib/systemd/pstore /sys/fs/pstore -type f 2> /dev/null | head -n 20 || true
+            printf '\n===== this start =====\n'
+            kernel_events
+            nvidia-smi -L
+            nvidia-smi topo -m
+            name=$(find "${log%/*}" -name 'i6-maya-layout-*.log' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
+            if [[ -n "$name" ]]; then
+                printf '\n===== the layout run: %s =====\n' "$name"
+                cat "$name"
+            fi
+            if [[ -f "$maya/maya-bench.log" ]]; then
+                printf '\n===== the engine in its last speed test: placement, links between the cards, prompts =====\n'
+                grep -E '^(ds4: |ds4 prompt |prompt: |decode per token)' "$maya/maya-bench.log" |
+                    grep -vE '^ds4: (copying experts |experts [0-9]+ / |loading [0-9])' | tail -n 200 || true
+            fi
+            if [[ -f "$HOME/z8-burnin/nvlink/progress.txt" ]]; then
+                printf '\n===== the NVLink test so far =====\n'
+                tail -n 40 "$HOME/z8-burnin/nvlink/progress.txt"
+            fi
+            # The config copy of a layout run that did not reach its end.
+            rm -f "$maya"/runs/layout-*.json
+            ;;
+        i6-nvlink)
+            (( $# == 0 )) || fail 'This step takes no arguments.'
+            gpus=$(nvidia-smi --query-gpu=index,name --format=csv,noheader | sed -n 's/, .*V100.*//p' | paste -sd,)
+            [[ "$gpus" =~ ^[0-9]+(,[0-9]+)+$ ]] || fail "Expected two or more V100s, found: ${gpus:-none}"
+            ! pgrep -x maya-ds4 > /dev/null || fail 'Stop Maya first: this test needs the cards empty.'
+            data="$HOME/z8-burnin/nvlink"
+            mkdir -p "$data"
+            nvcc -O3 -std=c++17 -arch=sm_70 -Xcompiler=-pthread host/peer-sum.cu -o "$data/peer-sum"
+            nvidia-smi topo -m
+            # Should the machine lock up as it did on 2027-01-01, the kernel restarts it after half a minute in place of
+            # staying dead. A freeze that the kernel does not notice still needs the power button. The settings go back
+            # afterwards, and a restart resets them too.
+            text=$(sysctl -n kernel.hardlockup_panic kernel.softlockup_panic kernel.panic | paste -sd' ' || true)
+            read -r -a found <<< "$text"
+            sudo sysctl -w kernel.hardlockup_panic=1 kernel.softlockup_panic=1 kernel.panic=30 ||
+                echo 'The kernel did not take the lockup settings: after a freeze the machine needs the power button.'
+            printf 'run of %s on cards %s\n' "$(date -Is)" "$gpus" >> "$data/progress.txt"
+            # Repetitions, GiB occupied a card, host copies alongside, then the sizes in MiB. First the cards alone,
+            # then with copies from the host's pinned memory over PCIe at the same time, then also with most of each
+            # card's memory taken, as an engine that holds a model has it.
+            for mode in '20 0 0 1 16 64 256' '20 0 1 64 256 512' '50 12 1 64 256 512'; do
+                read -r -a words <<< "$mode"
+                printf '\n===== peer-sum %s =====\n' "$mode"
+                CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpus" "$data/peer-sum" "$data/progress.txt" "${words[@]}" || result=$?
+                (( result == 0 )) || break
+            done
+            if (( ${#found[@]} == 3 )); then
+                sudo sysctl -w "kernel.hardlockup_panic=${found[0]}" "kernel.softlockup_panic=${found[1]}" "kernel.panic=${found[2]}" || true
+            fi
+            kernel_events
+            return "$result"
+            ;;
         i6-maya-all)
             (( $# == 0 )) || fail 'This step takes no arguments.'
             systemctl is-active z8-cpu-power-limit.service
@@ -1608,7 +1678,7 @@ case "$step" in
     t1-network|t1-cpu-prepare|t1-power-limit|t1-cpu|t1-avx|t1-avx-temperature|t2-memory|t2-temperature|t2-ddr4|\
     t3-tools|t3-before|t3-fw-check|t3-fw-load|t3-goal|t3-after|t3-namespaces|t3-volume|t3-verify|t3-persist|t3-kmem-setup|t3-kmem|t3-kmem-stress|t3-pmem|\
     t4-inventory|t4-nvme|t4-nvme-read|t4-hdd-status|t4-hdd-start|t5-cuda-build|t5-gpu-burn|t5-pinned|\
-    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-read|i6-maya-layout|i6-maya-all|i6-probe|i7-snapshot) ;;
+    i1-prepare|i1-install|i1-setup|i1-boot|i1-recovery|i2-xrdp|i2-remote|i3-sunshine|i3-cuda|i4-pmem|i4-disks|i4-status|i4-cold-aging|i4-cold-interleaved|i5-setup|i5-buck2|i5-cold-watermark|i5-worker|i6-maya-setup|i6-maya-bench|i6-maya-calibrate|i6-maya-load|i6-maya-read|i6-maya-layout|i6-crash-report|i6-nvlink|i6-maya-all|i6-probe|i7-snapshot) ;;
     *) usage >&2; fail "Unknown step: $step" ;;
 esac
 shift
